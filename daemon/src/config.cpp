@@ -1,3 +1,4 @@
+#include "portal.hpp"
 #include "config.hpp"
 #include "assistant/cloud_chat.hpp"
 #include "hw/face_styles.hpp"
@@ -502,6 +503,21 @@ void DaemonConfig::sanitize_and_validate() {
 
     zigbee.channel = std::clamp(zigbee.channel, 11, 26);
     zigbee.tx_power_dbm = std::clamp(zigbee.tx_power_dbm, -20, 20);
+    // Also enforced for imports and live configuration patches.
+    if (portal::enabled) {
+        web_port = 8080;
+        assistant.agent_mode = false;
+        audio.capture_mode = "aaudio";
+        audio.output_route = "speakers";
+        ota.auto_check = ota.sync_bootanimation = false;
+        ota.repo.clear();
+        network.auto_dns = network.wifi_adb_enabled = false;
+        zigbee.enabled = mqtt.zigbee_mirror = mqtt.zigbee_pairing = false;
+        if (mqtt.base_topic == "openstation/station_max")
+            mqtt.base_topic = "openstation/" + portal::id();
+        if (device_hostname == "station-max") device_hostname = "sberportal";
+        if (wyoming.device_name == "Station Max") wyoming.device_name = "SberPortal";
+    }
 }
 
 json::Value DaemonConfig::to_json() const {
@@ -934,7 +950,10 @@ void DaemonConfig::from_json(const json::Value& v) {
 
     if (auto* mq = v.get("mqtt"); mq && mq->is_obj()) {
         if (auto* x = mq->get("enabled"); x && x->is_bool()) mqtt.enabled = x->as_bool();
-        if (auto* x = mq->get("host"); x && x->is_str()) mqtt.host = x->as_str();
+        if (auto* x = mq->get("host"); x && x->is_str()) {
+            if (portal::enabled && x->as_str() != mqtt.host) mqtt.password.clear();
+            mqtt.host = x->as_str();
+        }
         if (auto* x = mq->get("port"); x && x->is_num()) mqtt.port = x->as_int();
         if (auto* x = mq->get("username"); x && x->is_str()) mqtt.username = x->as_str();
         if (auto* x = mq->get("password"); x && x->is_str() && !x->as_str().empty()) mqtt.password = x->as_str();
@@ -992,7 +1011,10 @@ void DaemonConfig::from_json(const json::Value& v) {
     }
 
     if (auto* ha = v.get("homeAssistant"); ha && ha->is_obj()) {
-        if (auto* x = ha->get("url"); x && x->is_str()) home_assistant.url = x->as_str();
+        if (auto* x = ha->get("url"); x && x->is_str()) {
+            if (portal::enabled && x->as_str() != home_assistant.url) home_assistant.token.clear();
+            home_assistant.url = x->as_str();
+        }
         if (auto* clr = ha->get("clearToken"); clr && clr->is_bool() && clr->as_bool()) {
             home_assistant.token.clear();
         } else if (auto* x = ha->get("token"); x && x->is_str() && !x->as_str().empty()) {

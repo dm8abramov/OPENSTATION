@@ -1,3 +1,5 @@
+#include "net/kinopoisk.hpp"
+#include "portal.hpp"
 #include "assistant/assistant_intents.hpp"
 #include "assistant/assistant_catalog.hpp"
 #include "assistant/music_reply_policy.hpp"
@@ -302,7 +304,13 @@ openstation::json::Value probe_openai_realtime_json(const std::string& api_key_i
 
 } // namespace
 
+#include <sys/prctl.h>
 int main(int argc, char** argv) {
+    if (openstation::portal::enabled) {
+        // ProcessBuilder owns this process. Do not outlive a service crash or an APK update.
+        const auto parent = getppid();
+        if (parent <= 1 || prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent) return 1;
+    }
     // Enable jemalloc 10s dirty-page decay on Android Bionic so periodic ONNX Runtime inference
     // reuses heap pages instead of churning madvise/minor page faults on every audio chunk.
     mallopt(M_DECAY_TIME, 1);
@@ -501,7 +509,7 @@ int main(int argc, char** argv) {
     // Launch before hardware and HTTP initialization so a crash here is observable.
     bool trial_boot = false;
     std::string trial_boot_id;
-    if (file_exists_plain(kTrialPath)) {
+    if (!portal::enabled && file_exists_plain(kTrialPath)) {
         trial_boot_id = read_first_line("/proc/sys/kernel/random/boot_id");
         const auto trial = read_first_line(kTrialPath);
         const auto sep = trial.find(' ');
@@ -512,8 +520,10 @@ int main(int argc, char** argv) {
     }
     Logger::instance().init("/data/local/openstation/openstationd.log");
     LOGI("Main", "=== OpenStation Max Daemon v%s starting ===", kFirmwareVersion);
-    std::thread misc_startup_thread(startup_misc_and_wireless_hardware);
+    std::thread misc_startup_thread;
+    if (!portal::enabled) misc_startup_thread = std::thread(startup_misc_and_wireless_hardware);
     std::thread remove_test_tts([] {
+        if (portal::enabled) return;
         constexpr char marker[] = "/data/local/openstation/.legacy_test_tts_removed";
         constexpr char package[] = "com.k2fsa.sherpa.onnx.tts.engine";
         if (file_exists_plain(marker)) return;
@@ -548,6 +558,7 @@ int main(int argc, char** argv) {
     });
 
     std::thread ensure_launcher_ble_perms([] {
+        if (portal::enabled) return;
         for (int attempt = 0; attempt < 30 && !g_stop.load(); ++attempt) {
             char boot[PROP_VALUE_MAX] {};
             __system_property_get("sys.boot_completed", boot);
@@ -568,6 +579,7 @@ int main(int argc, char** argv) {
 
     DaemonConfig cfg;
     const bool loaded_cfg = cfg.load();
+    if (portal::enabled) cfg.sanitize_and_validate();
     if (loaded_cfg && !file_exists_plain(kVqeInputMigratedPath)) {
         // Older installers seeded direct ALSA. Prefer the stock VQE input
         // once on upgrade. Explicit changes after this migration are retained.
@@ -597,7 +609,7 @@ int main(int argc, char** argv) {
         }
         if (saved) write_text_file_atomic(kVoiceTimeoutMigratedPath, "1\n");
     }
-    if (!file_exists_plain(kStockAgentMigratedPath)) {
+    if (!portal::enabled && !file_exists_plain(kStockAgentMigratedPath)) {
         if (!cfg.assistant.agent_mode) {
             cfg.assistant.agent_mode = true;
             cfg.save();
@@ -714,6 +726,7 @@ int main(int argc, char** argv) {
     int64_t next_focus_launch_ms = 0;
     int focus_launch_failures = 0;
     auto ensure_focus_helper = [&]() {
+        if (portal::enabled) return;
         char bc_buf[PROP_VALUE_MAX] {};
         if (__system_property_get("sys.boot_completed", bc_buf) <= 0 || bc_buf[0] != '1') return;
         if (focus_helper_alive()) {
@@ -1048,18 +1061,20 @@ int main(int argc, char** argv) {
         });
     };
 
-    repair_jtag_audio_conflict_if_needed();
-    for (int attempt = 0; attempt < 25 && !g_stop.load(); ++attempt) {
-        if (mixer.init(-1)) break;
-        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    if (!portal::enabled) {
+        repair_jtag_audio_conflict_if_needed();
+        for (int attempt = 0; attempt < 25 && !g_stop.load(); ++attempt) {
+            if (mixer.init(-1)) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        }
+        if (!mixer.is_open()) {
+            LOGW("AlsaMixer",
+                 "AMLAUGESOUND card unavailable after boot wait (cards=%s); audio hardware or DTB/misc may be mismatched",
+                 mixer.cards_summary().c_str());
+        }
+        ensure_hardvol_passthrough_active(mixer);
+        ensure_hwcomposer_video_scaling_fix_active();
     }
-    if (!mixer.is_open()) {
-        LOGW("AlsaMixer",
-             "AMLAUGESOUND card unavailable after boot wait (cards=%s); audio hardware or DTB/misc may be mismatched",
-             mixer.cards_summary().c_str());
-    }
-    ensure_hardvol_passthrough_active(mixer);
-    ensure_hwcomposer_video_scaling_fix_active();
     // SY6045S channel gain depends on whether Android still applies its stock -4.25 dB speaker curve.
     std::atomic<int> sy_channel_reg{openstation::sy6045s_channel_reg_for_volume_tables(
         openstation::android_flat_volume_curve_active())};
@@ -1084,9 +1099,9 @@ int main(int argc, char** argv) {
              init_pct, init_max, hp_init ? 1 : 0, target_pct);
     }
 
-    uinput.init();
-    leds.start(cfg.led_ring, cfg.led_screen);
-    openstation::ensure_daemon_watchdog();
+    if (!portal::enabled) uinput.init();
+    if (!portal::enabled) leds.start(cfg.led_ring, cfg.led_screen);
+    if (!portal::enabled) openstation::ensure_daemon_watchdog();
     if (!read_first_line(kPostOtaWizardPath).empty()) {
         leds.trigger_task_icon("check", 255, 255, 255, 6500);
     }
@@ -1109,6 +1124,7 @@ int main(int argc, char** argv) {
     std::string cached_audioserver_pid;
 
     auto push_hdmi_route_to_launcher = [&](const std::string& route, int pct, bool sync_vol = true) {
+        if (portal::enabled) return;
         if (!is_udp_port_bound(8086)) return;
         const int clamped = std::clamp(pct, 0, night_cap.load());
         json::Value rcmd = json::Value::make_obj();
@@ -1221,6 +1237,8 @@ int main(int argc, char** argv) {
                                     int* out_woo = nullptr,
                                     int* out_twe = nullptr,
                                     int* out_hp = nullptr) {
+        // The launcher adjusts STREAM_MUSIC. Never drive vendor mixer or HDMI policy.
+        if (portal::enabled) return;
         int p = std::clamp(pct, 0, night_cap.load());
         int woo = 3, twe = 3, hp = 0;
         std::string route_snap;
@@ -1337,7 +1355,7 @@ int main(int argc, char** argv) {
         std::lock_guard<std::mutex> vol_lk(vol_apply_mu);
         const int cur_pct = volume_osd_pct.load();
         apply_curve_unlocked(cur_pct, force_vol, apply_route_now, apply_route_now);
-        if (apply_route_now) {
+        if (!portal::enabled && apply_route_now) {
             std::string route_now;
             {
                 std::lock_guard<std::mutex> lk(cfg_mu);
@@ -1452,6 +1470,7 @@ int main(int argc, char** argv) {
     };
 
     auto reconcile_volume_if_drifted = [&]() {
+        if (portal::enabled) return;
         if (!mixer.is_open()) {
             const auto probe = openstation::hw::probe_live_asound();
             if (probe.has_hw_card() && mixer.init(-1)) {
@@ -1609,10 +1628,10 @@ int main(int argc, char** argv) {
         assistant.set_mic_sensitivity(c.audio.mic_sensitivity);
         wyoming.update_config(c.wyoming);
         mdns.update_hostname(c.device_hostname);
-        adb_mgr.update_config(c.network, c.device_hostname);
+        if (!portal::enabled) adb_mgr.update_config(c.network, c.device_hostname);
         mqtt.update_config(c.mqtt);
-        zigbee.update_config(c.zigbee);
-        ota.update_config(c.ota);
+        if (!portal::enabled) zigbee.update_config(c.zigbee);
+        if (!portal::enabled) ota.update_config(c.ota);
 
         push_eq_to_launcher(c);
         push_style_sync_to_launcher(c);
@@ -1792,7 +1811,7 @@ int main(int argc, char** argv) {
     };
     startup_ramp_trigger = maybe_start_startup_ramp;
     audio.set_first_sound_cb(maybe_start_startup_ramp);
-    {
+    if (!portal::enabled) {
         double uptime_s = -1.0;
         if (FILE* uf = fopen("/proc/uptime", "r")) {
             if (fscanf(uf, "%lf", &uptime_s) != 1) uptime_s = -1.0;
@@ -1819,6 +1838,7 @@ int main(int argc, char** argv) {
     // amplifier. Once boot completes, bring Android's STREAM_MUSIC index to the same level: over
     // UDP when the launcher is up, otherwise with volume keys counted from Android's real index.
     std::thread boot_volume_sync_thread([&]() {
+        if (portal::enabled) return;
         while (!g_stop.load() && !android_boot_done()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
         }
@@ -1844,6 +1864,7 @@ int main(int argc, char** argv) {
     std::atomic<bool> remote_voice_available{false};
     std::atomic<int64_t> remote_voice_stop_deadline{0};
     std::thread remote_voice_thread([&]() {
+        if (portal::enabled) return;
         int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
         if (fd < 0) return;
         sockaddr_in addr{};
@@ -2004,7 +2025,7 @@ int main(int argc, char** argv) {
         LOGI("Dictation", "Remote voice key -> keyboard dictation");
         return true;
     };
-    inputs.start([&](HwEventType ev) {
+    if (!portal::enabled) inputs.start([&](HwEventType ev) {
         DaemonConfig c;
         {
             std::lock_guard<std::mutex> lk(cfg_mu);
@@ -2215,7 +2236,7 @@ int main(int argc, char** argv) {
             boot_cfg = cfg;
         }
         apply_hw_config(boot_cfg, inputs.headphone_plugged());
-        if (!file_exists_plain(kDspRestoredPath)) {
+        if (!portal::enabled && !file_exists_plain(kDspRestoredPath)) {
             std::lock_guard<std::mutex> vol_lk(vol_apply_mu);
             if (mixer.reload_amp_defaults()) {
                 mixer.set_bool("Woofer EQ Switch", boot_cfg.audio.woofer_eq);
@@ -2230,7 +2251,7 @@ int main(int argc, char** argv) {
 
     // Start the optional stock Yandex spotter bridges (glibc chroot helpers) on the active web port.
     // Both are no-ops when the corresponding script is absent.
-    {
+    if (!portal::enabled) {
         int spotter_port = 8080;
         {
             std::lock_guard<std::mutex> lk(cfg_mu);
@@ -2446,6 +2467,7 @@ int main(int argc, char** argv) {
     };
 
     std::thread timezone_thread([&]() {
+        if (portal::enabled) return;
         using Clock = std::chrono::steady_clock;
         auto next_check = Clock::now();
         auto next_clock_sync = Clock::now();
@@ -2907,6 +2929,7 @@ int main(int argc, char** argv) {
         }
     };
     auto trigger_startup_presentation = [&](bool play_sound, bool send_launcher_udp) {
+        if (portal::enabled) return;
         mark_startup_shown_flag();
         if (!first_vol_state_seen.load()) {
             std::string route_snap;
@@ -3979,6 +4002,33 @@ int main(int argc, char** argv) {
         using json::Value;
         Value res = Value::make_obj();
 
+        if (portal::enabled && portal::unsupported_tool(name)) {
+            res["ok"] = Value::make_bool(false);
+            res["error"] = Value::make_str("Unavailable on SberPortal");
+            return res;
+        }
+        if (portal::enabled && name == "kinopoisk_control") {
+            const auto* title = args.get("title");
+            const auto id = portal::film_id(title ? title->as_str() : "", [&](const std::string& url) {
+                if (abort->load()) return std::string{};
+                HttpClientRequest request;
+                request.url = url;
+                request.method = "GET";
+                request.timeout_ms = 3500;
+                request.max_body_bytes = 256 * 1024;
+                request.headers["User-Agent"] = "OpenStation-SberPortal/2.0.12";
+                const auto response = http_perform(request);
+                return response.ok && response.status_code == 200 ? response.body : std::string{};
+            });
+            Value command = Value::make_obj();
+            command["cmd"] = Value::make_str("kinopoisk");
+            command["id"] = Value::make_str(id);
+            const bool sent = !abort->load() && send_udp_json(8086, command.dump(-1));
+            res["ok"] = Value::make_bool(sent);
+            res["requested"] = Value::make_str(id.empty() ? "search" : "card");
+            res["stopSession"] = Value::make_bool(sent);
+            return res;
+        }
         if (name == "look_at_screen") {
             leds.trigger_task_icon("tv", 0, 212, 255, 4500);
             const openstation::TvScreenCapture cap = openstation::capture_tv_screen_for_assistant(640);
@@ -6072,6 +6122,7 @@ int main(int argc, char** argv) {
 
     std::mutex audio_recover_mu;
     auto recover_android_audio_services = [&]() {
+        if (portal::enabled) return;
         std::lock_guard<std::mutex> lk(audio_recover_mu);
         if (g_stop.load()) return;
         const std::string cmd = R"SH(
@@ -6183,8 +6234,8 @@ fi
         http.broadcast_ws_audio(pcm, samples);
     });
 
-    mdns.start(start_cfg.device_hostname, start_cfg.web_port, start_cfg.wyoming.port);
-    adb_mgr.start(start_cfg.network, start_cfg.device_hostname, [&](int adb_port) {
+    if (portal::lan_remote()) mdns.start(start_cfg.device_hostname, start_cfg.web_port, start_cfg.wyoming.port);
+    if (!portal::enabled) adb_mgr.start(start_cfg.network, start_cfg.device_hostname, [&](int adb_port) {
         mdns.update_adb_port(adb_port);
     });
 
@@ -6212,10 +6263,11 @@ fi
             else if(key=="battery")sample(key,dev.battery_pct);
         }
     };
-    zigbee.start(start_cfg.zigbee, zcb);
+    if (!portal::enabled) zigbee.start(start_cfg.zigbee, zcb);
 
     zigbee::RetainedTopics zb_topics;
     mqtt.start(start_cfg.mqtt, [&](const std::string& topic_suffix, const std::string& payload) {
+        if (portal::enabled && topic_suffix != "mute/set") return;
         // Keep device I/O outside the configuration lock.
         if (topic_suffix == "zigbee/permit_join/set") {
             const int seconds = zigbee::pairing_seconds(payload);
@@ -6294,6 +6346,7 @@ fi
             save_cfg(next_c);
         }
     }, [&](const MqttConfig& mc, bool reconnected) {
+        if (portal::enabled) return;
         const auto devices = zigbee.list_devices();
         const auto desired = zigbee::make_topics(mc, devices, zigbee.is_permit_join_active());
         zb_topics.sync(mc.host, mc.port, desired, reconnected,
@@ -6332,11 +6385,11 @@ fi
         root["hardware"] = leds.get_status_json();
 
         Value au = Value::make_obj();
-        Value mixer_json = mixer.get_status_json();
         Value eng_json = audio.get_status_json();
-        au["mixer"] = mixer_json;
         au["engine"] = eng_json;
-        {
+        if (!portal::enabled) {
+            Value mixer_json = mixer.get_status_json();
+            au["mixer"] = mixer_json;
             static std::once_flag diag_once;
             static std::string cached_dt_id;
             static std::string cached_hw_rev;
@@ -6423,6 +6476,10 @@ fi
         root["wyoming"] = wyoming.get_status_json();
         root["mqtt"] = mqtt.get_status_json();
         root["zigbee"] = zigbee.get_status_json();
+        if (portal::enabled) {
+            root["platform"] = Value::make_str("sberportal");
+            root["lanRemote"] = Value::make_bool(portal::lan_remote());
+        }
         root["ota"] = ota.get_status_json();
         root["plugins"] = plugins.get_summary_json();
         {
@@ -6508,11 +6565,37 @@ fi
     ::unlink("/data/local/openstation/openstationd.ready");
     MediaReceiverManager media_receivers(g_stop);
     LocalHomeAssistant local_home_assistant(kFirmwareVersion);
-    local_home_assistant.start();
+    if (!portal::enabled) local_home_assistant.start();
     stability::RecoveryBudget capture_budget, launcher_budget;
     std::atomic<int> capture_retries{0}, launcher_retries{0};
     auto health_report = [&]() {
         stability::Snapshot s;
+        {
+            std::lock_guard<std::mutex> lk(cfg_mu);
+            s.muted = cfg.audio.mic_muted;
+            s.zigbee_enabled = cfg.zigbee.enabled;
+        }
+        s.capturing = audio.capture_enabled();
+        const auto last = audio.last_capture_ms();
+        if (last > 0) s.frame_age = (steady_ms_now() - last) / 1000;
+        s.bt_enabled = bluetooth_enabled.load();
+        s.bt_ready = bluetooth_adapter_enabled.load();
+        s.launcher = is_udp_port_bound(8086);
+        s.booted = android_boot_done();
+        s.capture_retries = capture_retries.load();
+        s.launcher_retries = launcher_retries.load();
+        if (portal::enabled) {
+            // Android owns the mixer, display and sensors. Max I2C/LED probes don't apply here.
+            s.sound_card = hw::probe_live_asound().has_hw_card();
+            s.lux_valid = portal::env_flag("OPENSTATION_LIGHT_SENSOR");
+            s.screen = portal::env_flag("OPENSTATION_DISPLAY");
+            auto eng = audio.get_status_json();
+            s.input_error = !eng["aaudioCaptureError"].as_str().empty() ||
+                            eng["backend"].as_str() == "aaudio_unavailable";
+            s.output_error = !eng["playbackError"].as_str().empty() || !eng["aaudioPlaybackError"].as_str().empty();
+            s.output_written = eng["aaudioOutputWritten"].as_bool();
+            return stability::portal_report(s, kFirmwareVersion);
+        }
         const auto amps = hw::detail::scan_i2c_audio(hw::MiscPaths{});
         s.revision = mixer.hw_revision();
         s.ti = amps.tas_bound;
@@ -6533,31 +6616,19 @@ fi
             for (int i = 0; i < 7; ++i)
                 if (mixer.get_int(controls[i], value)) s.ti_mixer_mask |= 1 << i;
         }
-        {
-            std::lock_guard<std::mutex> lk(cfg_mu);
-            s.muted = cfg.audio.mic_muted;
-            s.zigbee_enabled = cfg.zigbee.enabled;
-        }
-        s.capturing = audio.capture_enabled();
-        const auto last = audio.last_capture_ms();
-        if (last > 0) s.frame_age = (steady_ms_now() - last) / 1000;
         s.lux_valid = leds.light_sensor_valid();
         s.screen = leds.screen_present();
         s.ring = leds.ring_present();
         s.zigbee_present = zigbee.is_hardware_present();
         s.zigbee_ready = zigbee.is_ready();
-        s.bt_enabled = bluetooth_enabled.load();
-        s.bt_ready = bluetooth_adapter_enabled.load();
-        s.launcher = is_udp_port_bound(8086);
-        s.booted = android_boot_done();
         s.trial = file_exists_plain(kTrialPath);
         s.rollback_error = file_exists_plain("/data/local/openstation/ota_last_error.txt");
-        s.capture_retries = capture_retries.load();
-        s.launcher_retries = launcher_retries.load();
         s.screen_retries = leds.screen_recoveries();
         return stability::report(s, kFirmwareVersion);
     };
     auto http_handler = [&](const HttpRequest& req) -> HttpResponse {
+            if (portal::enabled && portal::unsupported_path(req.path))
+                return HttpResponse::json(R"({"ok":false,"error":"Unsupported on SberPortal"})", 404);
             if (req.method == "GET" && req.path == "/api/system/health") {
                 return HttpResponse::json(health_report().dump(-1));
             }
@@ -6692,6 +6763,11 @@ fi
                 cap["clockStyles"] = make_str_arr({"classic", "minimal", "bold", "seconds", "binary", "neon", "retro", "matrix", "yandex1", "yandex2", "yandex3"});
                 cap["visualizerStyles"] = make_str_arr({"pulse_bars", "beat_wave", "bass_nova", "mirror_meter", "spark_burst", "vu_plasma", "track_title", "stock_wave", "stock_pads", "stock_bricks", "stock_fluid"});
                 cap["inputActions"] = make_str_arr({"assistant", "play_pause", "next", "prev", "mic_mute", "led_cycle", "bt_toggle", "launcher", "stop_alarm", "vol_up", "vol_down", "none"});
+                if (portal::enabled) {
+                    cap["audioRoutes"] = make_str_arr({"speakers"});
+                    cap["ledModes"] = cap["screenModes"] = cap["visualizerStyles"] = Value::make_arr();
+                    cap["inputActions"] = Value::make_arr();
+                }
                 return HttpResponse::json(cap.dump(-1));
             }
             if (req.path.rfind("/api/music/soundcloud/", 0) == 0) {
@@ -8974,8 +9050,8 @@ fi
             openstation::format_daemon_ready_marker(static_cast<long>(getpid()), kFirmwareVersion);
         write_text_file_atomic("/data/local/openstation/openstationd.ready", ready_marker);
         // From here on a crash no longer leaves the station without OpenStation until a reboot.
-        openstation::ensure_daemon_watchdog();
-        dns_init_thread = std::thread([&]() {
+        if (!portal::enabled) openstation::ensure_daemon_watchdog();
+        if (!portal::enabled) dns_init_thread = std::thread([&]() {
             refresh_private_dns_cache();
             for (int w = 0; w < 40 && !g_stop.load(); ++w) {
                 std::string ip = MdnsResponder::detect_local_ipv4();
@@ -8987,7 +9063,7 @@ fi
             }
         });
         // Joined at shutdown: it touches leds/power_tracker, which a detached thread could outlive.
-        power_sync_thread = std::thread([&] {
+        if (!portal::enabled) power_sync_thread = std::thread([&] {
             ShellResult pw = run_argv_with_timeout({"/system/bin/dumpsys", "power"}, 4, 4096);
             if (pw.exit_code == 0 && pw.output.find("mWakefulness=Asleep") != std::string::npos) {
                 {
@@ -9003,7 +9079,7 @@ fi
             std::lock_guard<std::mutex> lk(cfg_mu);
             start_cfg = cfg;
         }
-        ota.start(kFirmwareVersion, start_cfg.ota, [&](const json::Value& st) {
+        if (!portal::enabled) ota.start(kFirmwareVersion, start_cfg.ota, [&](const json::Value& st) {
             const auto* state_value = st.get("state");
             const auto* percent_value = st.get("progressPct");
             const std::string state = state_value ? state_value->as_str() : "";
@@ -9129,7 +9205,7 @@ fi
         }
     });
     bool initial_udp_synced = false;
-    bool initial_startup_show_played = false;
+    bool initial_startup_show_played = portal::enabled;
     auto last_voice_udp_tp = std::chrono::steady_clock::now() - std::chrono::seconds(1);
     auto last_ws_tp = std::chrono::steady_clock::now();
     auto last_mqtt_tp = std::chrono::steady_clock::now();
@@ -9311,7 +9387,7 @@ fi
                 LOGW("Health", "No microphone frames, requesting capture reopen");
                 audio.request_capture_reopen(false);
             }
-            if (launcher_budget.tick(uptime, monitor, is_udp_port_bound(8086))) {
+            if (launcher_budget.tick(uptime, !portal::enabled && monitor, is_udp_port_bound(8086))) {
                 ++launcher_retries;
                 LOGW("Health", "StationAudioService unavailable, requesting service start");
                 initial_udp_synced = false;
@@ -9332,7 +9408,7 @@ fi
                 if (empty_dns) refresh_private_dns_cache();
                 dns_late_probed = true;
                 if (misc_late_thread.joinable()) misc_late_thread.join();
-                misc_late_thread = std::thread([]() { refresh_misc_repair_status(/*allow_power_up=*/true); });
+                if (!portal::enabled) misc_late_thread = std::thread([]() { refresh_misc_repair_status(/*allow_power_up=*/true); });
             }
             if (monitor && dns_late_probed && !g_stop.load()) {
                 bool auto_dns_on = true;

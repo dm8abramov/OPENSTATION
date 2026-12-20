@@ -1,3 +1,4 @@
+#include "portal.hpp"
 #include "hw/audio_engine.hpp"
 #include "hw/alsa_card_discovery.hpp"
 #include "hw/loopback_channels.hpp"
@@ -350,6 +351,7 @@ bool AudioEngine::start(const AudioConfig& cfg, Pcm16kCallback pcm_cb, SpectrumC
         playback_error_detail_.clear();
         aaudio_capture_error_.clear();
         aaudio_playback_error_.clear();
+        aaudio_output_written_.store(false);
         cards_summary_ = init_probe.cards_summary;
         hw_card_index_ = init_probe.hw_card_index();
         pcm_card_present_ = hw::hw_pcm_capture_or_playback_node_exists(init_probe);
@@ -1005,6 +1007,7 @@ bool AudioEngine::input_retry_allowed() const {
 bool AudioEngine::run_alsa_capture_session(int retry_after_seconds, int* out_errno, const std::string& aaudio_err,
                                              const std::string& capture_mode, bool* out_live_audio) {
     if (out_live_audio) *out_live_audio = false;
+    if (portal::enabled) return false;
     const auto asound_probe = hw::probe_live_asound();
     if (!asound_probe.has_hw_card()) {
         if (out_errno) *out_errno = ENOENT;
@@ -1481,6 +1484,15 @@ void AudioEngine::capture_loop() {
             break;
         }
 
+        if (!stream && portal::enabled) {
+            {
+                std::lock_guard<std::mutex> lk(stat_mu_);
+                capture_backend_ = "aaudio_unavailable";
+                aaudio_capture_error_ = last_aaudio_err;
+            }
+            wait_retry_ms(2000);
+            continue;
+        }
         if (!stream) {
             const auto card_probe = hw::probe_live_asound();
             if (!boot_race_hal_recovered && card_probe.has_hw_card() && card_probe.hw_card_index() > 0 &&
@@ -1602,6 +1614,10 @@ void AudioEngine::capture_loop() {
         g_aa.stream_requestStop(stream);
         g_aa.stream_close(stream);
         active_channels_.store(0);
+        if (portal::enabled && try_alsa_on_silence) {
+            wait_retry_ms(750);
+            continue;
+        }
         if (try_alsa_on_silence && running_.load() && capture_enabled_.load() && !mic_muted_.load() && !reopen_capture_.load()) {
             dead_capture_streak = std::min(dead_capture_streak + 1, 10);
             const int stall_wait_ms = (dead_capture_streak <= 1) ? 220 : std::min(15000, 500 * (1 << std::min(dead_capture_streak, 5)));
@@ -1988,6 +2004,18 @@ void AudioEngine::emit_playback_metrics_and_ref(const int16_t* stereo_48k, size_
 
 bool AudioEngine::play_alsa_fallback(PlayChunk& chunk, bool& has_chunk, size_t& chunk_off, uint64_t active_epoch,
                                      const std::string& aaudio_err) {
+    if (portal::enabled) {
+        {
+            std::lock_guard<std::mutex> lk(stat_mu_);
+            playback_error_ = "aaudio_unavailable";
+            aaudio_playback_error_ = aaudio_err;
+            aaudio_output_written_.store(false);
+        }
+        has_chunk = false;
+        chunk_off = 0;
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        return false;
+    }
     const auto asound_probe = hw::probe_live_asound();
     if (!asound_probe.has_hw_card()) {
         {
@@ -2391,6 +2419,7 @@ void AudioEngine::playback_loop() {
                     disconnected = true;
                     return false;
                 }
+                if (portal::enabled) aaudio_output_written_.store(true);
                 render_reference_.write(buf.data() + off * 2, static_cast<size_t>(wr), steady_now_ms());
                 emit_playback_metrics_and_ref(buf.data() + off * 2, static_cast<size_t>(wr), need_spec,
                                               reference_sum, reference_samples, mono16k, playback_reference);
@@ -2566,6 +2595,7 @@ json::Value AudioEngine::get_status_json() {
         obj["playbackErrorDetail"] = Value::make_str(playback_error_detail_);
         obj["aaudioCaptureError"] = Value::make_str(aaudio_capture_error_);
         obj["aaudioPlaybackError"] = Value::make_str(aaudio_playback_error_);
+        if (portal::enabled) obj["aaudioOutputWritten"] = Value::make_bool(aaudio_output_written_.load());
         obj["hwCardIndex"] = Value::make_int(hw_card_index_);
         obj["cardsSummary"] = Value::make_str(cards_summary_);
         obj["pcmCardPresent"] = Value::make_bool(pcm_card_present_);

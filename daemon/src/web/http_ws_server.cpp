@@ -1,3 +1,4 @@
+#include "portal.hpp"
 #include "web/http_ws_server.hpp"
 #include "web/http_origin_policy.hpp"
 #include "web/connect_room.hpp"
@@ -144,7 +145,7 @@ bool HttpWsServer::start(int port, ApiHandler api_cb, WsCmdHandler ws_cb) {
 
     struct sockaddr_in addr {};
     addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = INADDR_ANY;
+    addr.sin_addr.s_addr = htonl(portal::lan_remote() ? INADDR_ANY : INADDR_LOOPBACK);
     addr.sin_port = htons(static_cast<uint16_t>(port_));
     if (bind(listen_fd_, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) < 0) {
         LOGE("HttpServer", "bind(:%d) failed: %s", port_, strerror(errno));

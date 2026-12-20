@@ -1,3 +1,4 @@
+#include "portal.hpp"
 #include "net/mqtt_client.hpp"
 #include "utils/logger.hpp"
 
@@ -166,8 +167,8 @@ bool MqttClient::connect_broker(const MqttConfig& c) {
     vh.push_back(30); // KeepAlive 30s
 
     std::vector<uint8_t> pl;
-    std::string client_id = "openstation_max";
-    if (FILE* mf = fopen("/sys/class/net/wlan0/address", "r")) {
+    std::string client_id = portal::enabled ? portal::id() : "openstation_max";
+    if (!portal::enabled) if (FILE* mf = fopen("/sys/class/net/wlan0/address", "r")) {
         char mbuf[32] {};
         if (fgets(mbuf, sizeof(mbuf), mf)) {
             std::string suffix;
@@ -212,14 +213,18 @@ bool MqttClient::connect_broker(const MqttConfig& c) {
 
     connected_.store(true);
     LOGI("MQTT", "Connected to %s:%d", c.host.c_str(), c.port);
-    subscribe_raw(c.base_topic + "/+/set");
-    subscribe_raw(c.base_topic + "/zigbee/+/set");
-    subscribe_raw(c.base_topic + "/zigbee/+/set_mode");
-    subscribe_raw(c.base_topic + "/zigbee/+/set_temp");
-    if (c.zigbee_mirror) {
-        subscribe_raw("zigbee2mqtt/+/set");
-        subscribe_raw("zigbee2mqtt/+/set_temp");
-        subscribe_raw("zigbee2mqtt/+/set_mode");
+    if (portal::enabled) {
+        subscribe_raw(c.base_topic + "/mute/set");
+    } else {
+        subscribe_raw(c.base_topic + "/+/set");
+        subscribe_raw(c.base_topic + "/zigbee/+/set");
+        subscribe_raw(c.base_topic + "/zigbee/+/set_mode");
+        subscribe_raw(c.base_topic + "/zigbee/+/set_temp");
+        if (c.zigbee_mirror) {
+            subscribe_raw("zigbee2mqtt/+/set");
+            subscribe_raw("zigbee2mqtt/+/set_temp");
+            subscribe_raw("zigbee2mqtt/+/set_mode");
+        }
     }
     if (c.discovery) publish_discovery(c);
     publish_raw(c.base_topic + "/availability", "online", true);
@@ -264,21 +269,22 @@ void MqttClient::publish_discovery(const MqttConfig& c) {
     using json::Value;
     Value dev = Value::make_obj();
     Value ids = Value::make_arr();
-    ids.push(Value::make_str("openstation_max"));
+    const std::string id = portal::enabled ? portal::id() : "openstation_max";
+    ids.push(Value::make_str(id));
     dev["identifiers"] = std::move(ids);
-    dev["name"] = Value::make_str("OpenStation Max");
-    dev["model"] = Value::make_str("Yandex Station Max (Open Firmware)");
+    dev["name"] = Value::make_str(portal::enabled ? "OpenStation SberPortal" : "OpenStation Max");
+    dev["model"] = Value::make_str(portal::enabled ? "SberPortal" : "Yandex Station Max (Open Firmware)");
     dev["manufacturer"] = Value::make_str("OpenStation");
 
     auto pub_cfg = [&](const std::string& comp, const std::string& obj_id, Value payload) {
         payload["device"] = dev;
         payload["availability_topic"] = Value::make_str(c.base_topic + "/availability");
-        std::string topic = "homeassistant/" + comp + "/openstation_max/" + obj_id + "/config";
+        std::string topic = "homeassistant/" + comp + "/" + id + "/" + obj_id + "/config";
         publish_raw(topic, payload.dump(-1), true);
     };
 
     // 1. LED Ring Light (JSON schema)
-    {
+    if (!portal::enabled) {
         Value l = Value::make_obj();
         l["name"] = Value::make_str("LED Ring");
         l["unique_id"] = Value::make_str("openstation_max_ring");
@@ -303,13 +309,15 @@ void MqttClient::publish_discovery(const MqttConfig& c) {
     {
         Value s = Value::make_obj();
         s["name"] = Value::make_str("Microphone Mute");
-        s["unique_id"] = Value::make_str("openstation_max_mute");
+        s["unique_id"] = Value::make_str(id + "_mute");
         s["state_topic"] = Value::make_str(c.base_topic + "/mute/state");
         s["command_topic"] = Value::make_str(c.base_topic + "/mute/set");
         s["payload_on"] = Value::make_str("ON");
         s["payload_off"] = Value::make_str("OFF");
         pub_cfg("switch", "mute", std::move(s));
     }
+
+    if (portal::enabled) return;
 
     // 3. Woofer Volume Number
     {
@@ -401,6 +409,10 @@ void MqttClient::publish_state(const std::string& ring_mode, bool ring_on, int b
         c = cfg_;
     }
 
+    if (portal::enabled) {
+        enqueue_publish(c.base_topic + "/mute/state", mic_muted ? "ON" : "OFF", true);
+        return;
+    }
     int r = 0, g = 0, b = 0;
     parse_hex(hex_color, r, g, b);
     json::Value ring = json::Value::make_obj();

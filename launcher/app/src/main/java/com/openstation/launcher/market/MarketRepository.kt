@@ -308,8 +308,8 @@ object MarketRepository {
             21
         }
         val sigs = LinkedHashSet<String>()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && pi.signingInfo != null) {
-            val si = pi.signingInfo
+        val si = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pi.signingInfo else null
+        if (si != null) {
             val arr = if (si.hasMultipleSigners()) si.apkContentsSigners else si.signingCertificateHistory
             sigs.addAll(digestsFromSignatures(arr))
         }

@@ -210,6 +210,7 @@ private:
     std::atomic<int64_t> last_playback_end_ms_{0};
     std::atomic<int64_t> last_frames_read_{-1};
     std::atomic<float> playback_rms_{0.0f};
+    std::atomic<bool> aaudio_output_written_{false};
     std::atomic<bool> aaudio_loaded_{false};
     std::atomic<int> active_channels_{0};
     std::atomic<int> active_sample_rate_{0};

@@ -1,3 +1,4 @@
+#include "portal.hpp"
 #include "assistant/assistant_catalog.hpp"
 #include "assistant/conversation_input.hpp"
 #include "assistant/assistant_personalization.hpp"
@@ -141,6 +142,12 @@ snprintf(dt_buf, sizeof(dt_buf), "%04d-%02d-%02d %02d:%02d (%s)",
          tm_now.tm_hour, tm_now.tm_min, wday);
 
 if (!sp.empty()) sp += "\n\n";
+if (portal::enabled) {
+    sp += "Устройство — СберПортал. Дата и время " + std::string(dt_buf) + ". "
+          "Используй только объявленные инструменты. Запросы фильмов и сериалов передавай "
+          "kinopoisk_control с названием. Открывается карточка или поиск, просмотр выбирает человек. "
+          "При отсутствии результата сообщи об этом.\n";
+} else {
 sp += "Системный контекст OpenStation Max:\n"
       "- Текущие дата и время на колонке: " + std::string(dt_buf) + ".\n" +
       "- Напоминание: Твоё имя — «" + asst_name + "». " +
@@ -192,6 +199,7 @@ if (c.agent_mode) {
           "Перед сложной системной задачей кратко скажи что делаешь и выведи terminal/apps на экранчик.\n";
 }
 sp += "- Не отказывайся от задач, если их можно безопасно выполнить через разрешённые инструменты.";
+}
     if (!runtime_ctx.empty()) {
         sp += "\n\n" + runtime_ctx;
     }
@@ -207,7 +215,7 @@ if (!c.memory_notes.empty()) {
     sp += "\n- Интернет-радио: radio_control(play, query) выбирает станцию/жанр; пустой query — последнюю/избранную. "
           "next/prev переключают станции, stop останавливает радио, open открывает его экран.\n"
           "- Home Assistant: сначала ha_get_states для реальных устройств и состояний, затем ha_call_service для управления. "
-          "Встроенный Zigbee: zigbee_list_devices, zigbee_control и zigbee_permit_join для сопряжения.\n"
+          "\n"
           "- Spotify: при явно названном сервисе service=spotify. kind задаёт track/album/playlist; "
           "queue_query добавляет в очередь; podcast=true выбирает подкаст; trackTitle и artist сохраняют точные названия. "
           "Ссылку передавай в query целиком; сохраняй слова «мой плейлист» для личных плейлистов. "
@@ -819,6 +827,17 @@ json::Value build_tool_decls(const AssistantConfig& c, const char* provider, con
         }
     }
 
+    if (portal::enabled) {
+        auto& items = decls.arr_val;
+        items.erase(std::remove_if(items.begin(), items.end(), [](const Value& item) {
+            const auto* name = item.get("name");
+            return name && portal::unsupported_tool(name->as_str());
+        }), items.end());
+        auto props = Value::make_obj();
+        props["title"] = make_prop("STRING", "Название фильма или сериала. Пустая строка открывает поиск.");
+        decls.push(make_func_decl("kinopoisk_control", "Открыть Кинопоиск по названию",
+                                  std::move(props), {}, false));
+    }
     return decls;
 }
 

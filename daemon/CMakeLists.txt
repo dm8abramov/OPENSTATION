@@ -32,6 +32,14 @@ add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/third_party/webrtc_apm" "${CMAKE_C
 # for regression tests that explicitly enable assertions in their callers.
 target_sources(webrtc_apm PRIVATE src/hw/station_echo_control.cpp)
 
+option(OPENSTATION_SBERPORTAL "Build the Android app-managed SberPortal daemon" OFF)
+if(OPENSTATION_SBERPORTAL)
+    if(NOT ANDROID_ABI STREQUAL "armeabi-v7a" AND NOT OPENSTATION_PORTAL_EMULATOR)
+        message(FATAL_ERROR "SberPortal requires armeabi-v7a")
+    endif()
+    add_compile_definitions(OPENSTATION_SBERPORTAL=1)
+endif()
+
 if(ANDROID)
     # Generate embedded Web UI C++ header from daemon/web_ui/
     set(WEB_UI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/web_ui")
@@ -96,7 +104,7 @@ if(ANDROID)
 
     # The 2.x OTA client only updates the daemon, not lib/*.so. Bind
     # the KWS runtime to the daemon so rollback restores the pair too.
-    if(ANDROID_ABI STREQUAL "arm64-v8a")
+    if(ANDROID_ABI STREQUAL "arm64-v8a" AND NOT OPENSTATION_SBERPORTAL)
         set(KWS_RUNTIME "${CMAKE_CURRENT_SOURCE_DIR}/../assets/alice/lib/arm64-v8a/libsherpa-onnx-c-api.so")
         set_source_files_properties(src/assistant/wake_word.cpp PROPERTIES
             OBJECT_DEPENDS "${KWS_RUNTIME}"

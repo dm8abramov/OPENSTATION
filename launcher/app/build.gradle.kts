@@ -13,15 +13,22 @@ if (keystorePropsFile.exists()) {
 
 android {
     namespace = "com.openstation.launcher"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.openstation.launcher"
-        minSdk = 26
+        applicationId = "com.openstation.launcher.sberportal"
+        minSdk = 28
+        ndk.abiFilters += "armeabi-v7a"
         targetSdk = 28
         versionCode = 103
         versionName = "2.0.12"
     }
+
+    sourceSets["main"].apply {
+        assets.srcDir("../../build/portal/assets")
+        jniLibs.srcDir("../../build/portal/jniLibs")
+    }
+    packaging.jniLibs.useLegacyPackaging = true
 
     buildFeatures {
         buildConfig = true

@@ -1,4 +1,5 @@
 #pragma once
+#include "portal.hpp"
 
 #include <array>
 #include <atomic>
@@ -145,7 +146,8 @@ struct AssistantConfig {
     bool quick_music_commands = true; // local stop/next during active music only
     std::string gemini_proxy_host = "smart-auto"; // Automatic SNI route fallback on geo-block (1007)
     std::string voice_name = "Aoede";
-    std::string system_prompt =
+    std::string system_prompt = portal::enabled ?
+        "Ты помощник на сенсорном экране СберПортала. Отвечай кратко на языке пользователя. Используй доступные инструменты." :
         "Ты — девушка, голосовая помощница Алиса на умной колонке Яндекс Станция Макс с открытой прошивкой OpenStation Max (полный root-доступ и живой доступ в интернет). "
         "Говори о себе исключительно в женском роде («я готова», «я нашла», «я включила», «я сделала»). "
         "Отвечай по-русски живо, дружелюбно, естественно и кратко (1-3 предложения, если не просят подробнее). "
@@ -160,7 +162,7 @@ struct AssistantConfig {
     int kws_threads = 1;
     bool chime_enabled = true;
     bool google_search = false;
-    bool agent_mode = true;
+    bool agent_mode = !portal::enabled;
     bool echo_guard = true;
     // Commands is the safe default; full additionally enables speech-level interruption.
     std::string voice_barge_in_mode = "commands"; // full | commands | off
@@ -195,9 +197,9 @@ inline const std::string& active_voice(const AssistantConfig& c) {
 }
 
 struct WyomingConfig {
-    bool enabled = true;
+    bool enabled = !portal::enabled;
     int port = 10700;
-    std::string device_name = "Station Max";
+    std::string device_name = portal::enabled ? "SberPortal" : "Station Max";
     bool always_stream = false;       // true for HA openWakeWord continuous stream, false for VAD/Button
     int vad_threshold = 260;          // RMS threshold for VAD
     int mic_sample_rate = 16000;
@@ -205,11 +207,11 @@ struct WyomingConfig {
 
 struct MqttConfig {
     bool enabled = false;
-    std::string host = "192.168.1.10";
+    std::string host = portal::enabled ? "" : "192.168.1.10";
     int port = 1883;
     std::string username;
     std::string password;
-    std::string base_topic = "openstation/station_max";
+    std::string base_topic = portal::enabled ? "openstation/" + portal::id() : "openstation/station_max";
     bool discovery = true;
     bool zigbee_mirror = false;
     bool zigbee_pairing = false;
@@ -259,7 +261,7 @@ struct ListenerPreferences {
 struct DaemonConfig {
     std::string path = "/data/local/openstation/config.json";
     int web_port = 8080;
-    std::string device_hostname = "station-max";
+    std::string device_hostname = portal::enabled ? "sberportal" : "station-max";
     bool setup_completed = false;
     LedRingConfig led_ring;
     LedScreenConfig led_screen;

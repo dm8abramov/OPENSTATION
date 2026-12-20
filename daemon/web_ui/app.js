@@ -365,7 +365,8 @@
     const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], {type: "application/json"}));
     const a = document.createElement("a");
     a.href = url;
-    a.download = "OpenStation-Max-" + prefix + "-" + new Date().toISOString().slice(0, 10) + ".json";
+    const model = data.format === "openstation-sberportal-health-v1" ? "SberPortal" : "Max";
+    a.download = "OpenStation-" + model + "-" + prefix + "-" + new Date().toISOString().slice(0, 10) + ".json";
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -373,14 +374,19 @@
   }
 
   function renderHealth(report) {
-    const names = {amplifiers: "Усилители", microphone: "Микрофон", zigbee: "Zigbee",
+    const portal = report.format === "openstation-sberportal-health-v1";
+    const names = portal ? {
+      soundCard: "Звуковая карта", playback: "Аудиовыход", microphone: "Микрофон",
+      bluetooth: "Bluetooth", light: "Датчик света", display: "Дисплей", launcher: "Служба OpenStation"
+    } : {amplifiers: "Усилители", microphone: "Микрофон", zigbee: "Zigbee",
       bluetooth: "Bluetooth", light: "Датчик света", screen: "Матрица", ring: "Кольцо",
       launcher: "Служба ТВ", ota: "Обновление"};
     const labels = {ok: "В норме", conflict: "Профиль не совпадает с платой", no_card: "Нет аппаратной звуковой карты",
       ti_controls: "Нет части регуляторов TI", partial: "Не все усилители доступны", unknown: "Нет подтверждения", muted: "Выключен", idle: "Захват не нужен",
       no_frames: "Нет аудиокадров", off: "Отключено", waiting: "Нет ответа", starting: "Запуск",
+      untested: "Ожидает первого воспроизведения", aaudio_error: "Ошибка AAudio",
       missing: "Не обнаружено", trial: "Ждём проверки загрузки", ota_error: "Ошибка последнего обновления"};
-    const board = report.revision > 0 ? "Ревизия " + report.revision : "Станция Макс";
+    const board = portal ? "СберПортал" : report.revision > 0 ? "Ревизия " + report.revision : "Станция Макс";
     $("healthBoard").textContent = [board, report.family === "unknown" ? "Усилитель не определён" :
       report.family === "conflict" ? "Проверьте ревизию" : report.family, "v" + report.firmware].join(" · ");
     const rows = $("healthRows");
@@ -388,13 +394,15 @@
     let warnings = 0, healthy = 0;
     for (const [key, name] of Object.entries(names)) {
       const code = report.checks[key] || "unknown";
-      const neutral = ["muted", "off", "idle", "starting", "trial"].includes(code);
+      const neutral = ["muted", "off", "idle", "starting", "trial", "untested"].includes(code);
       const line = document.createElement("div");
       line.className = "health-line";
-      if (code === "ok") ++healthy;
+      if (code === "ok" || code === "detected") ++healthy;
       else if (neutral) line.classList.add("idle");
       else { ++warnings; line.classList.add("warn"); }
-      for (const text of [name, labels[code] || labels.unknown]) {
+      const status = code === "detected" ? (key === "soundCard" ? "Обнаружена" : "Обнаружен") :
+        key === "playback" && code === "ok" ? "AAudio принял звук" : labels[code] || labels.unknown;
+      for (const text of [name, status]) {
         const part = document.createElement("span");
         part.textContent = text;
         line.appendChild(part);
@@ -420,7 +428,7 @@
     if (warnings) $("healthDetails").open = true;
     const r = report.retries;
     $("healthRetries").textContent = "Восстановления за сеанс · микрофон " + r.microphone +
-      " · служба ТВ " + r.launcher + " · матрица " + r.screen;
+      (portal ? " · служба OpenStation " + r.launcher : " · служба ТВ " + r.launcher + " · матрица " + r.screen);
   }
 
   async function refreshHealth(download = false) {
@@ -428,7 +436,8 @@
     $("healthRefresh").disabled = $("healthDownload").disabled = true;
     try {
       const report = await api("/api/system/health");
-      if (report.format !== "openstation-max-health-v1") throw new Error("Нет данных диагностики");
+      if (!["openstation-max-health-v1", "openstation-sberportal-health-v1"].includes(report.format))
+        throw new Error("Нет данных диагностики");
       renderHealth(report);
       if (download) saveJson("report", report);
     } catch (e) {
@@ -1622,7 +1631,14 @@
         /loopback/i.test(cardsSummary) &&
         !/augesound|meson/i.test(cardsSummary);
       let diagMsg = "";
-      if (onlyLoopback) {
+      if (d.platform === "sberportal") {
+        const parts = [];
+        if (eng.captureEnabled && (capErr || eng.aaudioCaptureError || eng.backend === "aaudio_unavailable"))
+          parts.push("Ошибка микрофона AAudio" + (capDetail ? " · " + capDetail : ""));
+        if (playErr || eng.aaudioPlaybackError)
+          parts.push("Ошибка аудиовыхода AAudio" + (playDetail ? " · " + playDetail : ""));
+        diagMsg = parts.join(" | ");
+      } else if (onlyLoopback) {
         const dtLoaded = diag.loadedDtId && diag.loadedDtId !== diag.dtId ? ` (загружен ${diag.loadedDtId})` : "";
         const dtNow = (diag.dtId || "неизвестно") + dtLoaded;
         const revNow = diag.hwRevision || "?";
@@ -1678,7 +1694,7 @@
       $("micDiagHint").textContent = diagMsg;
       $("micDiagHint").style.display = diagMsg ? "" : "none";
       if ($("micDiagActions")) {
-        const showActions = !!diagMsg && (
+        const showActions = d.platform !== "sberportal" && !!diagMsg && (
           (eng.backend === "alsa_unavailable" && capErr && capErr !== "permission_denied") ||
           !!eng.halRecoveryExhausted || !!eng.halRecoveryGaveUp
         );

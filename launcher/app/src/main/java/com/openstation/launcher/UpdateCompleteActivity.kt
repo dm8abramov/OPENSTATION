@@ -140,7 +140,7 @@ class UpdateCompleteActivity : Activity() {
             runOnUiThread {
                 if (!isFinishing) {
                     if (openWizard) {
-                        startActivity(Intent(this, SetupWizardActivity::class.java).apply {
+                        startActivity(Intent(this, PortalSetupActivity::class.java).apply {
                             putExtra(SetupWizardActivity.EXTRA_MANUAL, false)
                             putExtra(SetupWizardActivity.EXTRA_POST_OTA_VER, version)
                             addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)

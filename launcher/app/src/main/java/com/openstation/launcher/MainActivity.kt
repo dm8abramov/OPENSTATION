@@ -174,25 +174,23 @@ class MainActivity : Activity() {
             scheduleScreensaver()
         } else {
             screensaverOverlay.onHostPause()
-            handler.removeCallbacks(saverIdleRunnable)
         }
         android.util.Log.i("HdmiRender", "Main UI rendering=" + allowed)
     }
 
-    private val saverIdleRunnable = Runnable {
-        if (::screensaverOverlay.isInitialized && !screensaverOverlay.isOpen) {
-            if (appsDrawerOpen || homeCustomOpen || appContextOpen || appInfoOpen ||
-                LiveOrbState.assistantState in setOf("connecting", "listening", "thinking", "speaking") ||
-                (::weatherOverlay.isInitialized && weatherOverlay.visibility == View.VISIBLE)) scheduleScreensaver()
-            else openScreensaver()
-        }
+    private lateinit var portalClock: PortalClock
+    private fun scheduleScreensaver() {
+        if (::portalClock.isInitialized) portalClock.schedule()
     }
 
-    private fun scheduleScreensaver() {
-        handler.removeCallbacks(saverIdleRunnable)
-        if (!hdmiRenderAllowed) return
-        val minutes = getSharedPreferences("openstation_ui", MODE_PRIVATE).getInt("screensaver_idle_minutes", ScreensaverIdlePolicy.DEFAULT_MINUTES)
-        ScreensaverIdlePolicy.delayMillis(minutes)?.let { handler.postDelayed(saverIdleRunnable, it) }
+    override fun attachBaseContext(base: android.content.Context) {
+        val config = android.content.res.Configuration(base.resources.configuration)
+        if (config.densityDpi in 1..215 && base.resources.displayMetrics.widthPixels >= 1200) {
+            config.densityDpi = 216
+            config.screenWidthDp = base.resources.displayMetrics.widthPixels * 160 / 216
+            config.screenHeightDp = base.resources.displayMetrics.heightPixels * 160 / 216
+        }
+        super.attachBaseContext(base.createConfigurationContext(config))
     }
 
     private fun openScreensaver() {
@@ -202,7 +200,6 @@ class MainActivity : Activity() {
         screensaverOverlay.updateMusic(latestMusicSnap, (ivHomeCover.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap)
         if (::heroOrbView.isInitialized) heroOrbView.setAnimationEnabled(false)
         screensaverOverlay.open()
-        handler.removeCallbacks(saverIdleRunnable)
     }
     private val miscRepairHelper by lazy { MiscRepairDialogHelper(this, handler) }
     private val easeOutCubic = PathInterpolator(0.22f, 1f, 0.36f, 1f)
@@ -448,6 +445,7 @@ class MainActivity : Activity() {
 
     private val clockRunnable = object : Runnable {
         override fun run() {
+            portalClock.check()
             updateClock()
             handler.postDelayed(this, 10_000L)
         }
@@ -518,6 +516,15 @@ class MainActivity : Activity() {
         })
 
         buildUi()
+        portalClock = PortalClock(this, rootFrame, {
+            currentPage == 0 && !appsDrawerOpen && !homeCustomOpen && !appContextOpen && !appInfoOpen &&
+                !latestMusicSnap.playing && !screensaverOverlay.isOpen &&
+                LiveOrbState.assistantState == "idle" && assistantState == "idle" &&
+                (!::weatherOverlay.isInitialized || weatherOverlay.visibility != View.VISIBLE)
+        }) { open ->
+            heroOrbView.setAnimationEnabled(!open && heroOrbView.alpha > 0.01f)
+            AnimatedSpriteHelper.syncAll(windowActive = !open)
+        }
         loadAndRenderApps()
         updateNetworkHeader()
         updateClock()
@@ -601,12 +608,11 @@ class MainActivity : Activity() {
         handler.post(clockRunnable)
         handler.post(pollRunnable)
         handler.post(widgetEqTickRunnable)
-        hdmiRenderMonitor.start()
+        portalClock.resume()
     }
 
     override fun onPause() {
-        hdmiRenderMonitor.stop()
-        handler.removeCallbacks(saverIdleRunnable)
+        if (::portalClock.isInitialized) portalClock.pause()
         AnimatedSpriteHelper.syncAll(windowActive = false)
         if (::heroOrbView.isInitialized) heroOrbView.setAnimationEnabled(false)
         if (::screensaverOverlay.isInitialized) screensaverOverlay.onHostPause()
@@ -620,7 +626,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        hdmiRenderMonitor.stop()
+        if (::portalClock.isInitialized) portalClock.pause()
         if (::screensaverOverlay.isInitialized) screensaverOverlay.release()
         if (activeInstance?.get() === this) activeInstance = null
         handler.removeCallbacksAndMessages(null)
@@ -648,7 +654,7 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
-        if (ev?.action == MotionEvent.ACTION_DOWN) scheduleScreensaver()
+        if (ev?.action == MotionEvent.ACTION_DOWN && ::portalClock.isInitialized && portalClock.wake()) return true
         if (ev != null && swipeDetector.onTouchEvent(ev)) {
             return true
         }
@@ -656,7 +662,7 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN) scheduleScreensaver()
+        if (event.action == KeyEvent.ACTION_DOWN && ::portalClock.isInitialized && portalClock.wake()) return true
         if (::screensaverOverlay.isInitialized && screensaverOverlay.isOpen && screensaverOverlay.handleKeyEvent(event)) return true
         if (event.keyCode == KeyEvent.KEYCODE_HOME) {
             if (event.action == KeyEvent.ACTION_DOWN) {
@@ -2128,7 +2134,7 @@ class MainActivity : Activity() {
             val bmp = try {
                 BitmapFactory.decodeResource(
                     resources,
-                    R.drawable.sprite_station_hero,
+                    R.drawable.sprite_alice_orb,
                     BitmapFactory.Options().apply { inSampleSize = 2 }
                 )
             } catch (_: Throwable) { null }
@@ -2156,7 +2162,7 @@ class MainActivity : Activity() {
         tvDate = TextView(this)
 
         info.addView(TextView(this).apply {
-            text = "Яндекс Станция Макс"
+            text = "СберПортал"
             setTextColor(UiTokens.TEXT_PRIMARY)
             textSize = 21f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -2194,7 +2200,7 @@ class MainActivity : Activity() {
         actions.addView(btnStationSettings)
         btnOtaUpdate = TextView(this).apply {
             id = View.generateViewId()
-            text = "OTA"
+            text = "Настроить"
             setTextColor(Color.parseColor("#E2E8F0"))
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
@@ -2204,7 +2210,7 @@ class MainActivity : Activity() {
             isFocusable = true
             isClickable = true
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38))
-            setOnClickListener { openOtaDialog() }
+            setOnClickListener { openSetupWizard(manual = true) }
         }
         applyFocusScale(btnOtaUpdate)
         actions.addView(btnOtaUpdate)
@@ -2285,6 +2291,7 @@ class MainActivity : Activity() {
     }
 
     private fun showWebRemoteQrModal() {
+        if (!PortalRuntime.lanEnabled(this)) { openSetupWizard(manual = true); return }
         val ip = cachedLocalIp ?: detectLocalIp(force = true)
         val url = SetupAddress.webUrl(ip)
         val panel = makeModalGlassPanel(440).apply {
@@ -2329,7 +2336,7 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
             })
             panel.addView(TextView(this).apply {
-                text = "или http://station-max.local:8080"
+                text = "OpenStation · СберПортал"
                 setTextColor(UiTokens.TEXT_SECONDARY)
                 textSize = 12f
                 gravity = Gravity.CENTER
@@ -2382,7 +2389,7 @@ class MainActivity : Activity() {
             }
         }
 
-        panel.addView(section("Звук и свет", R.drawable.ic_hw_speaker))
+        panel.addView(section("Звук", R.drawable.ic_hw_speaker))
         tileRoute = makeSettingTile(R.drawable.ic_hw_speaker, "Выход звука", "Авто") { cycleOutputRoute() }
         tileEq = makeSettingTile(R.drawable.ic_hw_eq, "Эквалайзер", "Баланс") { cycleEqPreset() }
         tileMute = makeSettingTile(R.drawable.ic_hw_mic_on, "Микрофон", "Включён") { toggleMute() }
@@ -2390,7 +2397,7 @@ class MainActivity : Activity() {
         tileVis = makeSettingTile(R.drawable.ic_wave, "Экранчик", visualizerLabel(LiveOrbState.visualizerStyle)) {
             cycleVisualizerStyle()
         }
-        panel.addView(rowOf(listOf(tileRoute.root, tileEq.root, tileMute.root, tileRing.root, tileVis.root)))
+        panel.addView(rowOf(listOf(tileMute.root, tileEq.root)))
 
         panel.addView(section("Алиса и управление", R.drawable.ic_sp_sparkle))
         val persona = makeSettingTile(R.drawable.ic_sp_sparkle, "Ассистент", LiveOrbState.effectiveName()) {
@@ -2407,7 +2414,7 @@ class MainActivity : Activity() {
             startActivity(Intent(this, RemoteSetupActivity::class.java))
         }
         val keyboard = makeSettingTile(R.drawable.ic_hw_keyboard, "Клавиатура", "Ввод текста") { showKeyboardModal() }
-        panel.addView(rowOf(listOf(persona.root, timers.root, gestures.root, remote.root, keyboard.root)))
+        panel.addView(rowOf(listOf(persona.root, timers.root, keyboard.root)))
 
         panel.addView(section("Система", R.drawable.ic_settings))
         tileCec = makeSettingTile(R.drawable.ic_hw_tv, "Телевизор", "Вкл/выкл по HDMI") { toggleCec() }
@@ -2423,18 +2430,18 @@ class MainActivity : Activity() {
             closeHomeCustomizationMenu(immediate = true)
             miscRepairHelper.showManual()
         }
-        val androidSettings = makeSettingTile(R.drawable.ic_settings, "Android", "Настройки ТВ") {
+        val androidSettings = makeSettingTile(R.drawable.ic_settings, "Android", "Настройки системы") {
             closeHomeCustomizationMenu(immediate = true)
-            launchPackageName("com.android.tv.settings")
+            openSettingsIntent(android.provider.Settings.ACTION_SETTINGS, "com.android.settings")
         }
-        panel.addView(rowOf(listOf(tileCec.root, updates.root, wizard.root, diag.root, androidSettings.root)))
+        panel.addView(rowOf(listOf(wizard.root, androidSettings.root)))
         return panel
     }
 
     private fun showOpenStationSettings() {
         val panel = openStationSettingsPanel ?: return
         (panel.parent as? ViewGroup)?.removeView(panel)
-        presentOverlayModal(panel, tileRoute.root)
+        presentOverlayModal(panel, tileMute.root)
     }
 
     // -----------------------------------------------------------------------------------------
@@ -2984,6 +2991,7 @@ class MainActivity : Activity() {
     // LIVE ASSISTANT / ORB UI TEXT SYNC (Screen 0 Hero Card + Bottom Dock Bar)
     // -----------------------------------------------------------------------------------------
     private fun renderOrbAssistantUi() {
+        if (::portalClock.isInitialized) portalClock.check()
         val st = LiveOrbState.assistantState
         val effName = LiveOrbState.effectiveName()
         val effMale = LiveOrbState.isGrammaticallyMale()
@@ -3668,7 +3676,7 @@ class MainActivity : Activity() {
                 return
             } catch (_: Throwable) {}
         }
-        launchPackageName("com.android.tv.settings")
+        openSettingsIntent(android.provider.Settings.ACTION_SETTINGS, "com.android.settings")
     }
 
     // -----------------------------------------------------------------------------------------
@@ -3766,12 +3774,12 @@ class MainActivity : Activity() {
     }
 
     private fun updateNetworkHeader(ipOverride: String? = null, force: Boolean = false) {
-        val ip = ipOverride ?: detectLocalIp(force)
+        val ip = if (PortalRuntime.lanEnabled(this)) ipOverride ?: detectLocalIp(force) else ""
         val url = SetupAddress.webUrl(ip)
         val ipLine = if (url != null) {
             "$ip:8080"
         } else {
-            "Подключите станцию к сети"
+            if (PortalRuntime.lanEnabled(this)) "Подключите Wi-Fi" else "Пульт доступен на Портале"
         }
         if (force || ipLine != lastIpLineStr) {
             lastIpLineStr = ipLine
@@ -3796,6 +3804,7 @@ class MainActivity : Activity() {
                 if (code == 200) {
                     val txt = conn.inputStream.bufferedReader().use { it.readText() }
                     val root = JSONObject(txt)
+                    check(root.optString("platform") == "sberportal")
                     StationCapabilities.syncFromDaemonOnce()
                     val cfg = root.optJSONObject("config")
                     val audio = root.optJSONObject("audio")
@@ -3977,8 +3986,7 @@ class MainActivity : Activity() {
                         } else if (daemonMusic != null && daemonMusic.optLong("seq", 0L) > 0L) {
                             renderMusicSnapshot(YmPlayerSnapshot.fromJson(daemonMusic))
                         }
-                        applyOtaUi(daemonOta)
-                        miscRepairHelper.handleDaemonState(miscRepairObj)
+                        portalClock.check()
                         syncPills()
                         if (::eqWidgetController.isInitialized) {
                             eqWidgetController.syncFromDaemon(eqPreset, eqBandsJson, eqBassBoost)
@@ -3995,9 +4003,8 @@ class MainActivity : Activity() {
                         }
                         setupCompletedState = setupDone
                         if (!wizardAutoOpenedThisRun) {
-                            if (forceSetupWizard) {
+                            if (forceSetupWizard && !setupDone) {
                                 launcherPrefs.edit().remove(SetupWizardActivity.KEY_WIZARD_DISMISSED_VER).apply()
-                                postAsync("http://127.0.0.1:8080/api/setup/reset", "{}")
                                 wizardAutoOpenedThisRun = true
                                 openSetupWizard(manual = false)
                             } else if (postOtaPending) {
@@ -4625,7 +4632,7 @@ class MainActivity : Activity() {
 
     private fun openSetupWizard(manual: Boolean, postOtaVer: String = "") {
         try {
-            val i = Intent(this, SetupWizardActivity::class.java).apply {
+            val i = Intent(this, PortalSetupActivity::class.java).apply {
                 putExtra(SetupWizardActivity.EXTRA_MANUAL, manual)
                 if (postOtaVer.isNotEmpty()) {
                     putExtra(SetupWizardActivity.EXTRA_POST_OTA_VER, postOtaVer)
@@ -4804,7 +4811,7 @@ class MainActivity : Activity() {
             when {
                 btDiscoverableState -> {
                     vWidgetBtDotBg.setColor(Color.parseColor("#00D4FF"))
-                    tvWidgetBtState.text = "Поиск пары: OpenStation Max"
+                    tvWidgetBtState.text = "Поиск пары: OpenStation SberPortal"
                 }
                 btEnabledState -> {
                     vWidgetBtDotBg.setColor(Color.parseColor("#10D281"))
@@ -6858,7 +6865,7 @@ class MainActivity : Activity() {
             typeface = Typeface.DEFAULT_BOLD
         }
         val tvPkg = TextView(this).apply {
-            text = if (app.isVirtual) "Встроенный модуль OpenStation Max" else app.pkg
+            text = if (app.isVirtual) "Встроенный модуль OpenStation SberPortal" else app.pkg
             setTextColor(Color.parseColor("#38BDF8"))
             textSize = 11.5f
         }

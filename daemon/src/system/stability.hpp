@@ -143,6 +143,10 @@ struct Snapshot {
     bool muted = false;
     bool capturing = false;
     int64_t frame_age = -1;
+    bool sound_card = false;
+    bool input_error = false;
+    bool output_written = false;
+    bool output_error = false;
     bool lux_valid = false;
     bool screen = false;
     bool ring = false;
@@ -162,6 +166,31 @@ struct Snapshot {
 
 // This object is the entire shareable report. Never forward a raw status,
 // configuration, device name, address, audio sample, command or log message.
+inline void common_checks(Value& out, const Snapshot& s) {
+    auto& checks = out["checks"];
+    checks["microphone"] = Value::make_str(s.muted ? "muted" : !s.capturing ? "idle" :
+        s.input_error ? "aaudio_error" : s.frame_age >= 0 && s.frame_age <= 5 ? "ok" : "no_frames");
+    checks["bluetooth"] = Value::make_str(!s.bt_enabled ? "off" : s.bt_ready ? "ok" : "waiting");
+    checks["launcher"] = Value::make_str(!s.booted ? "starting" : s.launcher ? "ok" : "waiting");
+    out["retries"]["microphone"] = Value::make_int(s.capture_retries);
+    out["retries"]["launcher"] = Value::make_int(s.launcher_retries);
+}
+
+inline Value portal_report(const Snapshot& s, const std::string& version) {
+    Value out = Value::make_obj();
+    out["format"] = Value::make_str("openstation-sberportal-health-v1");
+    out["firmware"] = Value::make_str(version);
+    out["family"] = Value::make_str("Android AAudio");
+    common_checks(out, s);
+    auto& checks = out["checks"];
+    checks["soundCard"] = Value::make_str(s.sound_card ? "detected" : "missing");
+    checks["playback"] = Value::make_str(s.output_error ? "aaudio_error" :
+        s.output_written ? "ok" : "untested");
+    checks["light"] = Value::make_str(s.lux_valid ? "detected" : "missing");
+    checks["display"] = Value::make_str(s.screen ? "detected" : "missing");
+    return out;
+}
+
 inline Value report(const Snapshot& s, const std::string& version) {
     Value out = Value::make_obj();
     out["format"] = Value::make_str("openstation-max-health-v1");
@@ -188,18 +217,13 @@ inline Value report(const Snapshot& s, const std::string& version) {
         ti_candidate && s.ti_total > s.ti_online ? "partial" :
         ti_candidate && s.ti_mixer_mask >= 0 && (s.ti_mixer_mask & 63) != 63 ? "ti_controls" :
         s.ti ? "ok" : s.sy_total > s.sy_bound ? "partial" : s.sy_bound ? "ok" : "unknown");
-    check("microphone", s.muted ? "muted" : !s.capturing ? "idle" :
-        s.frame_age >= 0 && s.frame_age <= 5 ? "ok" : "no_frames");
     check("zigbee", !s.zigbee_enabled ? "off" : s.zigbee_ready ? "ok" :
         s.zigbee_present ? "waiting" : "missing");
-    check("bluetooth", !s.bt_enabled ? "off" : s.bt_ready ? "ok" : "waiting");
     check("light", s.lux_valid ? "ok" : "missing");
     check("screen", s.screen ? "ok" : "missing");
     check("ring", s.ring ? "ok" : "missing");
-    check("launcher", !s.booted ? "starting" : s.launcher ? "ok" : "waiting");
     check("ota", s.trial ? "trial" : s.rollback_error ? "ota_error" : "ok");
-    out["retries"]["microphone"] = Value::make_int(s.capture_retries);
-    out["retries"]["launcher"] = Value::make_int(s.launcher_retries);
+    common_checks(out, s);
     out["retries"]["screen"] = Value::make_int(s.screen_retries);
     return out;
 }

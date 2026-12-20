@@ -199,44 +199,10 @@ class StationAudioService : Service() {
         lastStationVolChangeMs = SystemClock.elapsedRealtime()
     }
 
-    private fun ensureSystemStreamMatchesMusic(musicIdx: Int, musicMax: Int, muted: Boolean) {
-        // On YAOSX, STREAM_SYSTEM (0..100) is aliased directly to STREAM_MUSIC (0..100).
-        // Calling setStreamVolume(STREAM_SYSTEM, 0, 0) while muted=true during an
-        // ADJUST_RAISE unmute broadcast immediately slams STREAM_MUSIC back to 0.
-        if (muted) return
-        try {
-            val sysMax = max(1, audioManager.getStreamMaxVolume(AudioManager.STREAM_SYSTEM))
-            val targetSys = BtVolumeSyncPolicy.scaleStreamIndex(musicIdx, musicMax, sysMax)
-            if (audioManager.getStreamVolume(AudioManager.STREAM_SYSTEM) != targetSys) {
-                audioManager.setStreamVolume(AudioManager.STREAM_SYSTEM, targetSys, 0)
-            }
-        } catch (_: Throwable) {}
-    }
-
-    private fun syncCurrentMusicToSystemStream() {
-        try {
-            val cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-            val maxV = max(1, audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
-            val muted = audioManager.isStreamMute(AudioManager.STREAM_MUSIC)
-            ensureSystemStreamMatchesMusic(cur, maxV, muted)
-        } catch (_: Throwable) {}
-    }
-
     private fun applyStreamVolumeUniform(targetIdx: Int, maxV: Int, flags: Int, unmuteIfPositive: Boolean = true) {
         audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetIdx, flags)
         if (unmuteIfPositive && targetIdx > 0 && audioManager.isStreamMute(AudioManager.STREAM_MUSIC)) {
             audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
-        }
-        val mutedNow = targetIdx <= 0 && audioManager.isStreamMute(AudioManager.STREAM_MUSIC)
-        if (!mutedNow) {
-            ensureSystemStreamMatchesMusic(targetIdx, maxV, muted = false)
-        } else {
-            try {
-                val sysMax = max(1, audioManager.getStreamMaxVolume(AudioManager.STREAM_SYSTEM))
-                if (sysMax != maxV && audioManager.getStreamVolume(AudioManager.STREAM_SYSTEM) != 0) {
-                    audioManager.setStreamVolume(AudioManager.STREAM_SYSTEM, 0, 0)
-                }
-            } catch (_: Throwable) {}
         }
     }
 
@@ -267,7 +233,6 @@ class StationAudioService : Service() {
                 if (cur != decision.streamIndex || (decision.streamIndex > 0 && muted)) {
                     applyStreamVolumeUniform(decision.streamIndex, maxV, 0, unmuteIfPositive = true)
                 } else {
-                    ensureSystemStreamMatchesMusic(decision.streamIndex, maxV, muted = false)
                 }
                 volumeOverlayManager?.showVolume(decision.percent, decision.percent <= 0)
                 scheduleVolumePush()
@@ -326,7 +291,6 @@ class StationAudioService : Service() {
                             a2dpDeviceName = devName
                             getSharedPreferences("openstation_bt", Context.MODE_PRIVATE)
                                 .edit().putBoolean("a2dp_enabled", true).apply()
-                            syncCurrentMusicToSystemStream()
                             "connected"
                         }
                         BluetoothProfile.STATE_DISCONNECTED -> {
@@ -414,7 +378,6 @@ class StationAudioService : Service() {
                 val muted = audioManager.isStreamMute(AudioManager.STREAM_MUSIC)
                 if (BtVolumeSyncPolicy.acknowledgesChange(cur, muted, lastStationVolIdx, nowMs - lastStationVolChangeMs)) return
                 recordStationVolumeChange(if (muted) 0 else cur)
-                ensureSystemStreamMatchesMusic(cur, maxV, muted)
                 showCurrentVolumeOverlay()
                 scheduleVolumePush()
             }
@@ -422,6 +385,8 @@ class StationAudioService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    internal val portalRuntime by lazy { PortalRuntime(this) }
 
     override fun onCreate() {
         super.onCreate()
@@ -456,8 +421,8 @@ class StationAudioService : Service() {
         try {
             BluetoothAdapter.getDefaultAdapter()?.let { ensureA2dpSinkProxy(it) }
         } catch (_: Throwable) {}
-        bleRemoteManager?.startReconnect()
         startForegroundNotification()
+        portalRuntime.start()
         running = true
         volPushThread = HandlerThread("StationVolPush").apply { start() }.also {
             volPushHandler = Handler(it.looper)
@@ -535,6 +500,7 @@ class StationAudioService : Service() {
     }
 
     override fun onDestroy() {
+        portalRuntime.stop()
         running = false
         panel.close()
         localSpeech.close()
@@ -769,6 +735,16 @@ class StationAudioService : Service() {
         try {
             val obj = JSONObject(raw)
             when (obj.optString("cmd")) {
+                "kinopoisk" -> handler.post {
+                    val id = obj.optString("id")
+                    val uri = if (id.matches(Regex("[0-9]{1,12}"))) "kp://film/$id" else "kp://search"
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(uri))
+                            .setPackage("ru.kinopoisk").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        android.widget.Toast.makeText(this, "Установите Кинопоиск", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
                 "panel" -> panel.request(obj,socket,packet.address,packet.port)
                 "local_library" -> musicPlayer.playLocalLibrary(obj.optString("query", ""))
                 "local_say" -> handler.post {
@@ -845,18 +821,6 @@ class StationAudioService : Service() {
                     applyStreamVolumeUniform(targetIdx, maxV, flags, unmuteIfPositive = targetIdx > 0)
                     lastRemoteVolCmdMs = SystemClock.elapsedRealtime()
                     if (showOsd) showCurrentVolumeOverlay()
-                }
-                "audio_route" -> {
-                    val route = obj.optString("route", "auto")
-                    val params = AudioRoutePolicy.halParameters(
-                        route, obj.optBoolean("hdmiActive", route == "hdmi"), obj.optInt("percent", 100)
-                    )
-                    try {
-                        audioManager.setParameters(params)
-                        Log.i(TAG, "Synced Android audio HAL route=$route, $params")
-                    } catch (t: Throwable) {
-                        Log.w(TAG, "Audio route parameters failed: ${t.message}")
-                    }
                 }
                 "volume_set" -> queueVolumeCommand(obj) {
                     val pct = obj.optInt("percent", 50).coerceIn(0, 100)
@@ -1062,8 +1026,8 @@ class StationAudioService : Service() {
     private fun applyDiscoverableNow(adapter: BluetoothAdapter, durationSec: Int) {
         if (!checkBluetoothPermission()) return
         try {
-            if (adapter.name != "OpenStation Max") {
-                adapter.name = "OpenStation Max"
+            if (adapter.name != "OpenStation SberPortal") {
+                adapter.name = "OpenStation SberPortal"
             }
         } catch (e: Throwable) {
             Log.w(TAG, "Failed to set BT adapter name: ${e.message}")
@@ -1094,7 +1058,6 @@ class StationAudioService : Service() {
                     if (audioConnected != null) {
                         a2dpModeEnabled = true
                         a2dpDeviceName = try { audioConnected.name.orEmpty() } catch (_: Throwable) { "" }
-                        syncCurrentMusicToSystemStream()
                     }
                     thread(isDaemon = true) { syncBluetoothAdapterState() }
                 }
@@ -1193,7 +1156,7 @@ class StationAudioService : Service() {
                     handler.post {
                         volumeOverlayManager?.showToastPill(
                             "BLUETOOTH КОЛОНКА",
-                            "Видима как OpenStation Max ($dur сек)",
+                            "Видима как OpenStation SberPortal ($dur сек)",
                             "#00D4FF",
                             3500L
                         )

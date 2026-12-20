@@ -18,6 +18,37 @@ test("system panel keeps the JSON report and offers a separate log attachment", 
   assert.match(html, /id="logDownload"[^>]+href="\/api\/logs\/download"[^>]+download="OpenStation-Max\.log">[^<]*1 МБ/);
 });
 
+test("SberPortal health distinguishes idle output from failures and omits Max hardware", () => {
+  const nodes = {};
+  const node = () => ({
+    children: [], classList: {add() {}, toggle() {}},
+    appendChild(child) { this.children.push(child); }
+  });
+  const render = vm.runInNewContext(fragment("app.js", "function renderHealth(", "async function refreshHealth(") +
+    "\nrenderHealth", {document: {createElement: node}, $: id => nodes[id] ??= node()});
+  const report = {
+    format: "openstation-sberportal-health-v1", firmware: "test", family: "Android AAudio",
+    checks: {soundCard: "detected", playback: "untested", microphone: "ok", bluetooth: "ok",
+      display: "detected", light: "detected", launcher: "ok"},
+    retries: {microphone: 0, launcher: 0}
+  };
+  render(report);
+  assert.equal(nodes.healthSummary.textContent, "Без замечаний · в норме 6");
+  assert.match(nodes.healthBoard.textContent, /СберПортал/);
+  assert.doesNotMatch(nodes.healthRetries.textContent, /undefined|матрица|ТВ/);
+  const labels = nodes.healthRows.children.map(row => row.children[0].textContent);
+  assert.deepEqual(labels, ["Звуковая карта", "Аудиовыход", "Микрофон", "Bluetooth", "Датчик света", "Дисплей", "Служба OpenStation"]);
+  render({...report, checks: {...report.checks, playback: "ok"}});
+  assert.equal(nodes.healthSummary.textContent, "Без замечаний · в норме 7");
+  render({...report, checks: {...report.checks, playback: "aaudio_error", light: "missing", microphone: "muted"}});
+  assert.equal(nodes.healthSummary.textContent, "Требуют внимания · 2");
+  assert.equal(nodes.healthDetails.open, true);
+  render({format: "openstation-max-health-v1", checks: {amplifiers: "no_card", bluetooth: "ok",
+    launcher: "ok", light: "missing", microphone: "ok", ota: "ok", ring: "missing", screen: "missing",
+    zigbee: "off"}, retries: {microphone: 0, launcher: 0, screen: 0}});
+  assert.equal(nodes.healthSummary.textContent, "Требуют внимания · 4");
+});
+
 test("settings search ranks specific actions first and skips unavailable controls", () => {
   const catalogue = fragment("settings.js", "const entries = [", "// Navigate without");
   const search = fragment("settings.js", "function normalize(value)", "function render()");
