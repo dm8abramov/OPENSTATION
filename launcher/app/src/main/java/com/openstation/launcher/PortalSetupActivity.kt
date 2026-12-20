@@ -33,6 +33,8 @@ class PortalSetupActivity : Activity() {
     private lateinit var broker: EditText
     private lateinit var user: EditText
     private lateinit var password: EditText
+    private lateinit var airPlay: CheckBox
+    private lateinit var airPlay2: CheckBox
     private lateinit var lan: CheckBox
     private lateinit var save: Button
     private var ready = false
@@ -129,6 +131,21 @@ class PortalSetupActivity : Activity() {
         broker = field("Адрес брокера MQTT без порта")
         user = field("Пользователь MQTT")
         password = field("Пароль MQTT", true)
+        label("AirPlay", true)
+        airPlay = toggle("Принимать звук с iPhone или Mac").apply {
+            isChecked = runtimePrefs.getBoolean("airplay", false)
+        }
+        label("В списке AirPlay выберите «SberPortal». Любой в той же сети сможет передавать звук без пароля. Открывать веб-пульт для этого не нужно.")
+        airPlay2 = toggle("AirPlay 2 · экспериментальный режим").apply {
+            isChecked = runtimePrefs.getBoolean("airplay2", false)
+            isEnabled = airPlay.isChecked
+        }
+        airPlay.setOnCheckedChangeListener { _, enabled -> airPlay2.isEnabled = enabled }
+        label("Для AirPlay 2 на СберПортале сначала запустите NQPTP через ADB. Без синхронизации будет работать классический AirPlay.")
+        StationAudioService.instance?.airPlay?.request("status")?.optJSONObject("airplay")?.let {
+            if (it.optString("state") == "running")
+                label(it.optString("message", "Сейчас работает AirPlay " + it.optInt("version")))
+        }
         label("Экран и пульт", true)
         label("Яркость меняется по датчику света. Часы появятся через 90 секунд днём или через 30 секунд в темноте.")
         lan = toggle("Открыть веб-пульт в домашней сети").apply { isChecked = PortalRuntime.lanEnabled(context) }
@@ -229,6 +246,8 @@ class PortalSetupActivity : Activity() {
             .put("wyoming", JSONObject().put("enabled", mode == "wyoming"))
         save.isEnabled = false
         val remote = lan.isChecked
+        val receiveAudio = airPlay.isChecked
+        val useAP2 = receiveAudio && airPlay2.isChecked
         thread(isDaemon = true) {
             val ok = runCatching {
                 check(request("status").optString("platform") == "sberportal")
@@ -237,6 +256,7 @@ class PortalSetupActivity : Activity() {
             }.isSuccess
             runOnUiThread {
                 if (!ok) { save.isEnabled = true; toast("Не удалось сохранить. Проверьте соединение со службой."); return@runOnUiThread }
+                StationAudioService.instance?.airPlay?.configure(receiveAudio, useAP2)
                 if (remote != PortalRuntime.lanEnabled(this)) {
                     runtimePrefs.edit().putBoolean("lan", remote).apply()
                     StationAudioService.instance?.portalRuntime?.restart()

@@ -1,6 +1,7 @@
 #include "config.hpp"
 #include "hw/alsa_card_discovery.hpp"
 #include "net/kinopoisk.hpp"
+#include "net/portal_airplay.hpp"
 #include "portal.hpp"
 #include "system/stability.hpp"
 
@@ -11,6 +12,40 @@
 namespace openstation {
 // The test injects deterministic Wikidata responses and never performs a network request.
 std::string url_encode(const std::string& value) { return value; }
+}
+
+static void check_airplay() {
+    using namespace openstation;
+    HttpRequest req;
+    req.method = "GET";
+    req.host = "127.0.0.1:63727";
+    std::string action;
+    auto launcher = [&](const json::Value& command) {
+        assert(command.obj_val.size() == 3);
+        assert(command.get("cmd")->as_str() == "portal_airplay");
+        assert(command.get("token")->as_str() == "session");
+        action = command.get("action")->as_str();
+        return HttpResponse::json("{}");
+    };
+    auto call = [&] { return portal::airplay_request(req, "session", launcher).status; };
+    assert(call() == 200 && action == "status");
+    req.method = "POST";
+    req.body = R"({"receiver":"airplay","action":"start","cmd":"launch","token":"ignored"})";
+    assert(call() == 403);
+    req.content_type = "application/json";
+    req.origin = "https://example.com";
+    assert(call() == 403);
+    req.origin = "http://" + req.host;
+    assert(call() == 200 && action == "start");
+    req.body = R"({"receiver":"airplay","action":"stop"})";
+    assert(call() == 200 && action == "stop");
+    action.clear();
+    assert(portal::airplay_request(req, nullptr, launcher).status == 503);
+    for (auto body : {"{}", "broken", R"({"receiver":"airplay","action":"install"})",
+                      R"({"receiver":"spotify","action":"start"})"}) {
+        req.body = body;
+        assert(call() == 400 && action.empty());
+    }
 }
 
 static void check_portal_health() {
@@ -51,6 +86,7 @@ int main() {
     using namespace openstation;
     static_assert(portal::enabled);
     check_portal_health();
+    check_airplay();
     unsetenv("OPENSTATION_LAN");
     assert(!portal::lan_remote());
     setenv("OPENSTATION_LAN", "1", 1);

@@ -14,21 +14,25 @@ lib="$GRADLE_HOME/lib"
 stdlib=("$lib"/kotlin-stdlib-[0-9]*.jar)
 [[ -f "${stdlib[0]}" ]] || { echo "Set GRADLE_HOME to a Gradle 8.13 distribution"; exit 1; }
 abi=armeabi-v7a
-suffix=""
+suffix="-AirPlay2"
 if [[ "${1:-}" == "--emulator" ]]; then
     abi=arm64-v8a
-    suffix="-emulator"
+    suffix="-AirPlay2-emulator"
 fi
 [[ -x "$out/jniLibs/$abi/libopenstationd.so" ]] || { echo "Run portal/native.sh first"; exit 1; }
+[[ -s "$out/jniLibs/$abi/libshairport_sync.so" ]] || { echo "Run portal/native.sh first"; exit 1; }
+[[ -x "$out/jniLibs/$abi/libnqptp.so" ]] || { echo "Run portal/native.sh first"; exit 1; }
 src=launcher/app/src/main
 work=$(mktemp -d "$out/apk.XXXXXXXX")
 mkdir -p "$work/gen" "$work/classes" "$work/dex"
-python3 - "$src" "$work" <<'PY'
+python3 - "$src" "$work" "$abi" <<'PY'
 from pathlib import Path
 import sys
-src, w = map(Path, sys.argv[1:])
+src, w = map(Path, sys.argv[1:3])
 manifest=(src/'AndroidManifest.xml').read_text()
 manifest=manifest.replace('<manifest ', '<manifest package="com.openstation.launcher" ',1)
+if sys.argv[3] == 'arm64-v8a':
+    manifest = manifest.replace('<application', '<application android:debuggable="true"', 1)
 (w/'AndroidManifest.xml').write_text(manifest)
 (w/'gen/BuildConfig.java').write_text('package com.openstation.launcher; public final class BuildConfig { public static final String VERSION_NAME = "2.0.12"; }')
 PY

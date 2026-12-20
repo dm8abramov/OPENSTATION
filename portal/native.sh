@@ -26,6 +26,7 @@ cmake -S "$out/native" -B "$out/cmake-$abi" -G Ninja \
     -DANDROID_ABI="$abi" -DOPENSTATION_PORTAL_EMULATOR="$test_mode" -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_static \
     -DCMAKE_BUILD_TYPE=Release -DOPENSTATION_SBERPORTAL=ON
 cmake --build "$out/cmake-$abi" --target openstationd -j"${JOBS:-6}"
+portal/airplay.sh "$abi"
 strip=("$NDK"/toolchains/llvm/prebuilt/*/bin/llvm-strip)
 "${strip[0]}" --strip-unneeded -o "$lib/libopenstationd.so" "$out/cmake-$abi/openstationd"
 mkdir -p "$out/assets/portal"

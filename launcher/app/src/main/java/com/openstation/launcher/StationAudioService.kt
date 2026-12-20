@@ -387,6 +387,12 @@ class StationAudioService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     internal val portalRuntime by lazy { PortalRuntime(this) }
+    internal val airPlay by lazy {
+        PortalAirPlay(this) {
+            val current = activeMusicSnapshot()
+            if (current.playing || current.buffering) handleMusicAction("PAUSE_ALL")
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -469,6 +475,7 @@ class StationAudioService : Service() {
         initEqualizer()
         applyEqPreset(currentPreset)
         startUdpCommandLoop()
+        airPlay.restore()
         startVisualizerLoop()
         startVolumeSyncLoop()
     }
@@ -500,6 +507,7 @@ class StationAudioService : Service() {
     }
 
     override fun onDestroy() {
+        airPlay.close()
         portalRuntime.stop()
         running = false
         panel.close()
@@ -743,6 +751,19 @@ class StationAudioService : Service() {
                             .setPackage("ru.kinopoisk").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     } catch (_: android.content.ActivityNotFoundException) {
                         android.widget.Toast.makeText(this, "Установите Кинопоиск", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
+                "portal_airplay" -> {
+                    if (!packet.address.isLoopbackAddress || obj.optString("token") != portalRuntime.airplayToken) return
+                    val action = obj.optString("action")
+                    val target = packet.socketAddress
+                    handler.post {
+                        if (!running) return@post
+                        val reply = airPlay.request(action).toString().toByteArray()
+                        // DatagramSocket.send must stay off Android's main thread.
+                        volPushHandler?.post {
+                            runCatching { socket.send(DatagramPacket(reply, reply.size, target)) }
+                        }
                     }
                 }
                 "panel" -> panel.request(obj,socket,packet.address,packet.port)

@@ -33,6 +33,7 @@
 #include "net/mdns_responder.hpp"
 #include "net/local_home_assistant.hpp"
 #include "net/media_receivers.hpp"
+#include "net/portal_airplay.hpp"
 #include "net/mqtt_client.hpp"
 #include "net/zigbee_mqtt.hpp"
 #include "net/spotify_music.hpp"
@@ -169,6 +170,31 @@ const char* openai_error_kind_tag(openstation::live::ErrorKind kind) {
     case ErrorKind::None: break;
     }
     return "";
+}
+
+openstation::HttpResponse launcher_request(const openstation::json::Value& v) {
+    using namespace openstation;
+    using json::Value;
+    const auto msg=v.dump(-1);
+    int sock=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);
+    if (sock<0) return HttpResponse::json("{}",503);
+    sockaddr_in addr{};
+    addr.sin_family=AF_INET;
+    addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    addr.sin_port=htons(8086);
+    std::vector<char> buf(64000);
+    ssize_t size=-1;
+    if (connect(sock,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))==0 &&
+        send(sock,msg.data(),msg.size(),0)==static_cast<ssize_t>(msg.size())) {
+        pollfd fd{sock,POLLIN,0};
+        if (poll(&fd,1,3500)>0) size=recv(sock,buf.data(),buf.size(),MSG_DONTWAIT);
+    }
+    close(sock);
+    if (size<=0) return HttpResponse::json(R"({"error":"Нет ответа от лаунчера"})",503);
+    std::string reply(buf.data(),size);
+    Value result;
+    if (!json::Parser::parse(reply,result) || !result.is_obj()) return HttpResponse::json("{}",502);
+    return HttpResponse::json(reply,result.get("error") ? 400 : 200);
 }
 
 int64_t steady_ms_main() {
@@ -6708,26 +6734,7 @@ fi
                 if (action!="layout" && action!="save" && action!="catalog" && action!="install" && action!="progress")
                     return HttpResponse::json("{}",400);
                 v["cmd"]=Value::make_str("panel");
-                const auto msg=v.dump(-1);
-                int sock=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);
-                if (sock<0) return HttpResponse::json("{}",503);
-                sockaddr_in addr{};
-                addr.sin_family=AF_INET;
-                addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
-                addr.sin_port=htons(8086);
-                std::vector<char> buf(64000);
-                ssize_t size=-1;
-                if (connect(sock,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))==0 &&
-                    send(sock,msg.data(),msg.size(),0)==static_cast<ssize_t>(msg.size())) {
-                    pollfd fd{sock,POLLIN,0};
-                    if (poll(&fd,1,3500)>0) size=recv(sock,buf.data(),buf.size(),MSG_DONTWAIT);
-                }
-                close(sock);
-                if (size<=0) return HttpResponse::json(R"({"error":"Нет ответа от ТВ. Нужен лаунчер 1.7.1 или новее."})",503);
-                std::string reply(buf.data(),size);
-                Value result;
-                if (!json::Parser::parse(reply,result) || !result.is_obj()) return HttpResponse::json("{}",502);
-                return HttpResponse::json(reply,result.get("error") ? 400 : 200);
+                return launcher_request(v);
             }
             if (req.method == "GET" && req.path == "/api/status") {
                 return HttpResponse::json(build_status_json().dump(-1));
@@ -6818,6 +6825,9 @@ fi
                 return response;
             }
             if (req.path == "/api/ha/local") return local_home_assistant.handle(req);
+            if (portal::enabled && req.path == "/api/music/receivers") {
+                return portal::airplay_request(req, std::getenv("OPENSTATION_AIRPLAY_TOKEN"), launcher_request);
+            }
             if (req.path == "/api/music/receivers" && req.method == "GET") {
                 return HttpResponse::json(media_receivers.get_all_status().dump(-1));
             }

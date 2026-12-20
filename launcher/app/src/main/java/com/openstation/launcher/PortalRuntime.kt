@@ -13,6 +13,7 @@ import kotlin.concurrent.thread
 
 /** One child per foreground service. Models are replaced atomically on APK updates. */
 internal class PortalRuntime(private val context: Context) {
+    val airplayToken = UUID.randomUUID().toString()
     private val prefs = context.getSharedPreferences("portal_runtime", Context.MODE_PRIVATE)
     private val root = File(context.filesDir, "openstation")
     @Volatile private var closed = false
@@ -49,6 +50,7 @@ internal class PortalRuntime(private val context: Context) {
             directory(root)
             environment()["LD_LIBRARY_PATH"] = lib.absolutePath
             environment()["OPENSTATION_INSTALL_ID"] = id
+            environment()["OPENSTATION_AIRPLAY_TOKEN"] = airplayToken
             environment()["OPENSTATION_LAN"] = if (lanEnabled(context)) "1" else "0"
             environment()["OPENSTATION_LIGHT_SENSOR"] = if (light != null) "1" else "0"
             environment()["OPENSTATION_DISPLAY"] = if (display?.isValid == true) "1" else "0"

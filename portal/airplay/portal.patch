@@ -1,0 +1,225 @@
+--- a/rtsp.c
++++ b/rtsp.c
+@@ -469,4 +469,6 @@
+   return response;
+ }
++
++#include "handoff.h"
+ 
+ // park a null at the line ending, and return the next line pointer
+@@ -947,4 +949,5 @@
+                                    {404, "Not Found"},
+                                    {451, "Unavailable"},
++                                   {453, "Not Enough Bandwidth"},
+                                    {456, "Header Field Not Valid for Resource"},
+                                    {470, "Connection Authorization Required"},
+@@ -2727,7 +2730,5 @@
+             // This connection has decided to play to us, so get the play lock now,
+             // breaking in on any existing session, and tell everyone with the metadata.
+-            // AirPlay 2 always allows interruption, so this should never fail.
+-            if (get_play_lock(conn, 1) == play_lock_aquisition_failed) {
+-              // this should never happen!
++            if (!portal_claim_player(conn)) {
+               debug(1, "SETUP on Connection %d: could not become principal conn.",
+                     conn->connection_number);
+@@ -3271,6 +3272,6 @@
+ 
+   resp->respcode = 451; // invalid arguments -- expect them
+-  // check this connection has the principal_conn, obtained during a prior ANNOUNCE
+-  if ((conn != NULL) && (principal_conn == conn)) {
++  // Probes and incomplete negotiation must leave the current player intact.
++  if (conn && conn->connection_state != connection_setup_awaiting_initialisation) {
+     uint16_t cport, tport;
+     char *ar = msg_get_header(req, "Active-Remote");
+@@ -3325,4 +3326,6 @@
+           tport = atoi(p);
+ 
++          if (!cport || !tport)
++            return;
+           if (conn->rtp_running) {
+             if ((conn->remote_control_port != cport) || (conn->remote_timing_port != tport)) {
+@@ -3341,4 +3344,9 @@
+             }
+           } else {
++            if (!portal_claim_player(conn)) {
++              resp->respcode = 453;
++              conn->stop = 1;
++              return;
++            }
+             rtp_setup(&conn->local, &conn->remote, cport, tport, conn);
+           }
+@@ -3383,4 +3391,5 @@
+   }
+   if (resp->respcode == 200) {
++    conn->connection_state = connection_classic_setup_done;
+     do_pthread_setname(&conn->thread, "rtsp_1_%d", conn->connection_number);
+ #ifdef CONFIG_METADATA
+@@ -3389,6 +3398,5 @@
+ #endif
+   } else {
+-    debug(1, "Connection %d: SETUP error -- releasing the player lock.", conn->connection_number);
+-    release_play_lock(conn);
++    conn->stop = 1; // release only after the owner has finished cleanup
+   }
+ }
+@@ -3636,23 +3644,7 @@
+   // ensure that the connection is uninitialised
+   if (conn->connection_state == connection_setup_awaiting_initialisation) {
+-#ifdef CONFIG_AIRPLAY_2
+-    conn->airplay_stream_category = classic_airplay_stream; // already set in Classic AirPlay build
+-    play_lock_r get_play_status = get_play_lock(
+-        conn, 1); // always allow interruption in the Classic-AirPlay-in-AirPlay-2 mode (?)
+-#else
+-    play_lock_r get_play_status = get_play_lock(conn, config.allow_session_interruption);
+-#endif
+-  if (get_play_status != play_lock_aquisition_failed) {
+-
+-    // in Classic AirPlay, if session interruption is not allowed, the play lock was taken when the
+-    // connection was accepted, so this is play_lock_already_acquired. If it is allowed, the play
+-    // lock is acquired here -- by breaking in if another session is in progress. if this new
+-    // session did not break in, then it's okay to reset the next UDP ports to the start of the
+-    // range
+-    if (get_play_status ==
+-        play_lock_acquired_without_breaking_in) { // if it's safe to re-use original UDP ports
+-      resetFreeUDPPort();
+-    }
+-
++    // Validate ANNOUNCE per connection. Only a subsequent SETUP with
++    // transport parameters can transfer ownership of the audio backend.
++    {
+     /*
+       {
+@@ -3673,4 +3665,5 @@
+             get_category_string(conn->airplay_stream_category), conn->client_ip_string,
+             conn->client_rtsp_port, conn->self_ip_string, conn->self_rtsp_port);
++      conn->airplay_stream_category = classic_airplay_stream;
+       conn->airplay_type = ap_1;
+       conn->timing_type = ts_ntp;
+@@ -3848,4 +3841,5 @@
+   
+       if ((resp->respcode == 200) && (conn->stream.type != ast_unknown)) {
++        conn->connection_state = connection_setup_awaiting_stream_setup;
+         char *hdr = msg_get_header(req, "X-Apple-Client-Name");
+         if (hdr) {
+@@ -3878,4 +3872,5 @@
+         }
+       } else {
++        resp->respcode = 456;
+         warn("Can not process the following ANNOUNCE message:");
+         // print each line of the request content
+@@ -3892,7 +3887,4 @@
+       }
+       debug(2, "Connection %d: ANNOUNCE has completed.", conn->connection_number);
+-    } else {
+-      // can't get the principal_conn
+-      resp->respcode = 453;
+     }
+   } else {
+@@ -4337,4 +4329,5 @@
+ 
+     rtp_terminate(conn);
++    portal_release_player(conn);
+ 
+     if (conn->dacp_id) {
+@@ -4588,5 +4581,4 @@
+   }
+ 
+-  release_play_lock(conn);
+   pthread_cleanup_pop(1);
+   // debug(1, "Connection %d: exit.", conn->connection_number);
+@@ -4781,5 +4773,7 @@
+         perror("failed to accept connection");
+ 
+-#ifndef CONFIG_AIRPLAY_2
++        // Only SETUP may reserve the player. OPTIONS and idle sockets must
++        // neither evict the current sender nor prevent a new session.
++#if !defined(CONFIG_AIRPLAY_2) && !defined(__ANDROID__)
+         // in Classic AirPlay, close the connection unless idle or interruptions allowed...
+       } else if ((principal_conn != NULL) && (config.allow_session_interruption == 0)) {
+@@ -4920,5 +4914,5 @@
+         }
+ 
+-#ifndef CONFIG_AIRPLAY_2
++#if !defined(CONFIG_AIRPLAY_2) && !defined(__ANDROID__)
+         // in Classic AirPlay, if session interruption is not allowed, then (by getting here) we
+         // know that nobody has the principal conn, so grab it now: any other connection will be
+--- a/shairport.c
++++ b/shairport.c
+@@ -1958,11 +1958,6 @@
+     memcpy(result, config.ap1_prefix, sizeof(result));
+ 
+-  // OpenSSL is mandatory for AirPlay 2
+-  EVP_MD_CTX *mdctx = EVP_MD_CTX_new();
+-  EVP_DigestInit_ex(mdctx, EVP_md5(), NULL);
+-  EVP_DigestUpdate(mdctx, config.ap1_prefix, sizeof(config.ap1_prefix));
+-  unsigned int md5_digest_len = EVP_MD_size(EVP_md5());
+-  EVP_DigestFinal_ex(mdctx, result, &md5_digest_len);
+-  EVP_MD_CTX_free(mdctx);
++  // Use the already linked libgcrypt for the same stable PSI identifier.
++  gcry_md_hash_buffer(GCRY_MD_MD5, result, config.ap1_prefix, sizeof(config.ap1_prefix));
+ 
+   // now, convert it into a type 4 UUID
+@@ -3724,4 +3719,10 @@
+ #endif
+     memcpy(config.ap1_prefix, ap_md5, sizeof(config.ap1_prefix));
++    // The upstream classic build ignores general.airplay_device_id. Android
++    // provides a persistent per-installation value instead of a hardware MAC.
++    long long portal_id;
++    if (config.cfg && config_lookup_int64(config.cfg, "general.airplay_device_id", &portal_id))
++      for (int i = 0; i < 6; ++i)
++        config.ap1_prefix[i] = (uint8_t)((uint64_t)portal_id >> ((5 - i) * 8));
+ 
+ #ifdef CONFIG_AIRPLAY_2
+--- a/android.c
++++ b/android.c
+@@ -27,5 +27,5 @@
+ static JavaVM *java_vm;
+ static jclass engine_class;
+-static jmethodID publish_method, unpublish_method;
++static jmethodID publish_method, unpublish_method, playback_method;
+ static pthread_t log_thread;
+ static int log_forwarding;
+@@ -44,5 +44,6 @@
+       (*env)->GetStaticMethodID(env, engine, "mdnsPublish", "(Ljava/lang/String;[BI[[B)V");
+   unpublish_method = (*env)->GetStaticMethodID(env, engine, "mdnsUnpublish", "()V");
+-  return publish_method && unpublish_method ? JNI_VERSION_1_6 : JNI_ERR;
++  playback_method = (*env)->GetStaticMethodID(env, engine, "onPlaybackStarted", "()V");
++  return publish_method && unpublish_method && playback_method ? JNI_VERSION_1_6 : JNI_ERR;
+ }
+ 
+@@ -148,4 +149,13 @@
+ }
+ 
++void portal_playback_started(void) {
++  int attached;
++  JNIEnv *env = attach(&attached);
++  if (env != NULL) {
++    (*env)->CallStaticVoidMethod(env, engine_class, playback_method);
++    detach(env, attached);
++  }
++}
++
+ static int android_start(void) { return 0; }
+ 
+--- a/audio_aaudio.c
++++ b/audio_aaudio.c
+@@ -193,5 +193,9 @@
+       if (result != AAUDIO_OK)
+         debug(1, "aaudio: could not start: %s.", result_text(result));
+-      running = 1;
++      else {
++        extern void portal_playback_started(void);
++        portal_playback_started();
++        running = 1;
++      }
+     }
+     aaudio_result_t written = p_AAudioStream_write(stream, buf, frames, NANOS_PER_SECOND);
+--- a/ptp-utilities.c
++++ b/ptp-utilities.c
+@@ -243,5 +243,5 @@
+     snprintf(portstr, 20, "%d", NQPTP_CONTROL_PORT);
+ 
+-    ret = getaddrinfo("localhost", portstr, &hints, &info);
++    ret = getaddrinfo("127.0.0.1", portstr, &hints, &info);
+     if (ret) {
+       die("getaddrinfo: %s", gai_strerror(ret));

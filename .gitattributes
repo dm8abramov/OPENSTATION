@@ -26,3 +26,6 @@ openstationd binary
 *.exe binary
 *.sys binary
 *.cat binary
+
+# Unified diffs prefix empty context lines with a space.
+portal/airplay/*.patch text eol=lf whitespace=-blank-at-eol

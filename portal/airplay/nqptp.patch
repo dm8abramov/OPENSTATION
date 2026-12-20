@@ -1,0 +1,77 @@
+--- a/nqptp.c
++++ b/nqptp.c
+@@ -19,4 +19,5 @@
+ #include "nqptp.h"
+ #include "config.h"
++#include "clock.h"
+ #include "debug.h"
+ #include "general-utilities.h"
+@@ -144,4 +145,7 @@
+ 
+ int main(int argc, char **argv) {
++  const int external = argc == 2 && !strcmp(argv[1], "--standalone");
++  if (external)
++    argc = 1;
+ #ifdef CONFIG_FOR_OPENBSD
+   if (pledge("stdio rpath tmppath inet dns id", NULL) == -1) {
+@@ -202,5 +206,5 @@
+   // try to set a real time scheduling policy with a priority of -6
+   // but not on macOS
+-#ifndef CONFIG_FOR_DARWIN
++#if !defined(CONFIG_FOR_DARWIN) && !defined(__ANDROID__)
+   int policy = SCHED_FIFO;
+   struct sched_param param;
+@@ -216,4 +220,5 @@
+   open_sockets_at_port(NULL, 319, &sockets_open_stuff);
+   open_sockets_at_port(NULL, 320, &sockets_open_stuff);
++  portal_clock_init();
+ 
+   epoll_fd = -1;
+@@ -273,5 +278,5 @@
+ 
+   // open control socket
+-  open_sockets_at_port("localhost", NQPTP_CONTROL_PORT,
++  open_sockets_at_port("127.0.0.1", NQPTP_CONTROL_PORT,
+                        &sockets_open_stuff); // this for messages from the client
+ 
+@@ -283,4 +288,10 @@
+   timed_tasks[0].task = broadcasting_task;
+ 
++  if (external)
++    portal_clock_publish();
++  else {
++    puts("ready");
++    fflush(stdout);
++  }
+   // now, get down to business
+   if (sockets_open_stuff.sockets_open > 0) {
+@@ -290,5 +301,12 @@
+       struct timeval timeout;
+       FD_ZERO(&readSockSet);
+-      int smax = -1;
++      // stdin is the lifetime pipe owned by the receiver process.
++      if (external && portal_clock_expired()) {
++        unlink(PORTAL_LEASE);
++        return 0;
++      }
++      if (!external)
++        FD_SET(STDIN_FILENO, &readSockSet);
++      int smax = external ? -1 : STDIN_FILENO;
+       unsigned int s;
+       for (s = 0; s < sockets_open_stuff.sockets_open; s++) {
+@@ -303,4 +321,6 @@
+       uint64_t reception_time = get_time_now(); // use this if other methods fail
+       if (retval > 0) {
++        if (!external && FD_ISSET(STDIN_FILENO, &readSockSet))
++          return 0;
+         unsigned t;
+         for (t = 0; t < sockets_open_stuff.sockets_open; t++) {
+--- a/nqptp-clock-sources.c
++++ b/nqptp-clock-sources.c
+@@ -93,5 +93,5 @@
+         mode_t oldumask = umask(0);
+-        clients[i].shm_fd = shm_open(client_shared_memory_interface_name, O_RDWR | O_CREAT, 0666);
++        clients[i].shm_fd = shm_open(client_shared_memory_interface_name, O_RDWR | O_CREAT, 0600);
+         if (clients[i].shm_fd == -1) {
+           die("cannot open shared memory \"%s\".", client_shared_memory_interface_name);
+         }

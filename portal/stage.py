@@ -43,6 +43,11 @@ for path, marker, replacement in [
     ('index.html', 'download="OpenStation-Max.log"', 'download="OpenStation-SberPortal.log"'),
     ('index.html', '<script src="/app.js"></script>',
      '<script src="/portal.js"></script>\n  <script src="/app.js"></script>'),
+    ('index.html', '<strong>AirPlay 2</strong>', '<strong>AirPlay · звук</strong>'),
+    ('app.js', 'В AirPlay на устройстве в той же сети выберите «Яндекс станция Макс».',
+     'На iPhone или Mac в той же сети выберите «SberPortal». Подключение без пароля.'),
+    ('app.js', 'if (installing) mediaReceiverTimer =',
+     'if (installing || data.airplay?.state === "starting") mediaReceiverTimer ='),
     ('app.js', 'function openWizard(step = 1) {',
      'function openWizard(step = 1) { return; // Native setup on SberPortal.'),
 ]:
