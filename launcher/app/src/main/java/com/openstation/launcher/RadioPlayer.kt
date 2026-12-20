@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 class RadioPlayer(
     private val context: Context,
+    private val onPlaybackStarted: () -> Unit,
     private val onTransportAction: (String) -> Unit
 ) {
     companion object {
@@ -291,6 +292,7 @@ class RadioPlayer(
                                     synchronized(lock) {
                                         if (released || playGen.get() != gen) return@synchronized
                                         markStreamPreparedLocked(station)
+                                        onPlaybackStarted()
                                     }
                                     startTicker()
                                     emitSnapshot(forceDaemon = true)
@@ -329,6 +331,7 @@ class RadioPlayer(
                                     }
                                     markStreamPreparedLocked(station)
                                     readyMp.start()
+                                    onPlaybackStarted()
                                 }
                                 startTicker()
                                 emitSnapshot(forceDaemon = true)

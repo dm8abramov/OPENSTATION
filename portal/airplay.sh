@@ -34,7 +34,7 @@ unpack_source ffmpeg FFmpeg/FFmpeg refs/tags/n8.1.2 9fd092511605bbebafe095ea6d38
 unpack_source android hkfuertes/shairport-android 061495758f1a37ca27b11098a98043a1f05b2bb1 4dfb1017a779561c9cf6e7c3421406a76f7f66a0efa57c20a36dd5ccda108037
 unpack_source upstream mikebrady/shairport-sync 28b969a4137090d59c7fc8c18c2e1665d6ef7822 a6008b424152ff2fd9df14ab4782d3900c2005fc71bba9b6b6c1a78d0dbdc60f
 
-patches=("$src"/android/native/patches/shairport-sync/{0002,0003,0005,0007,0008,0012}-*.patch "$scripts/portal.patch")
+patches=("$src"/android/native/patches/shairport-sync/{0002,0003,0005,0007,0008,0012}-*.patch "$scripts/portal.patch" "$scripts/media.patch")
 key=$(shasum -a 256 "$src/upstream/.source-sha" "${patches[@]}" | shasum -a 256)
 if [[ ! -f "$src/sync/.patches" || "$(cat "$src/sync/.patches")" != "$key" ]]; then
     work=$(mktemp -d "$src/sync.XXXXXXXX")

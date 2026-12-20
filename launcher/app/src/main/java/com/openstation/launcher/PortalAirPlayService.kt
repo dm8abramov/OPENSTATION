@@ -4,7 +4,6 @@ import android.app.Service
 import android.content.Intent
 import android.net.nsd.NsdManager
 import android.net.wifi.WifiManager
-import android.os.Binder
 import android.os.IBinder
 import android.os.Messenger
 import android.os.Process
@@ -18,6 +17,7 @@ import kotlin.concurrent.thread
 class PortalAirPlayService : Service() {
     private var multicast: WifiManager.MulticastLock? = null
 
+    private lateinit var media: AirPlaySession
     private val clock by lazy { PortalAirPlayClock(this) }
 
     companion object {
@@ -31,6 +31,7 @@ class PortalAirPlayService : Service() {
         multicast = applicationContext.getSystemService(WifiManager::class.java)
             ?.createMulticastLock("OpenStation:AirPlay")?.apply { acquire() }
         val listener = requireNotNull(intent.getParcelableExtra<Messenger>("listener"))
+        media = AirPlaySession(listener)
         thread(name = "AirPlay") {
             try {
                 // Stable, locally administered ID, independent of the Portal's real MAC and MQTT ID.
@@ -59,6 +60,7 @@ class PortalAirPlayService : Service() {
                 """.trimIndent() + "\n")
                 Engine.nsd = getSystemService(NsdManager::class.java)
                 Engine.listener = listener
+                Engine.media = media::receive
                 Engine.run(arrayOf("shairport-sync", "-c", config.absolutePath))
             } catch (e: Throwable) {
                 Log.e("PortalAirPlay", "Engine failed", e)
@@ -67,10 +69,12 @@ class PortalAirPlayService : Service() {
                 Process.killProcess(Process.myPid())
             }
         }
-        return Binder()
+        return media.controller.binder
     }
 
     override fun onDestroy() {
+        Engine.media = null
+        if (::media.isInitialized) media.close()
         multicast?.release()
         clock.stop()
         // Bound the lifetime of a stuck native engine even during an active stream.

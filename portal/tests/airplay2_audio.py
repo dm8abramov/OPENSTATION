@@ -98,6 +98,15 @@ async def check():
     with redirect("tcp", 63731, 7000):
         async with sessions.connect(63731) as (rtsp, protocol):
             await play(rtsp, protocol)
+            response = await rtsp.exchange("TEARDOWN", body={"streams": [{"type": 96}]})
+            assert response.code == 200
+            await asyncio.sleep(0.5)
+            stopped = adb("shell", 'pid=$(pidof ' + APP + ':airplay); '
+                          'dumpsys media.audio_flinger | grep -E "yes +$pid " | head -1')
+            assert not stopped, stopped
+            print("Audio stream paused, resuming on the same connection", flush=True)
+            await protocol.setup_audio_stream(23456)
+            await play(rtsp, protocol)
             await rtsp.teardown(1)
 
 

@@ -25,7 +25,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicLong
 
-class SoundCloudPlayer(private val context: Context) {
+class SoundCloudPlayer(private val context: Context, private val onPlaybackStarted: () -> Unit) {
     companion object {
         private const val TAG = "SoundCloudPlayer"
         private const val DAEMON_BASE = "http://127.0.0.1:8080"
@@ -455,6 +455,7 @@ class SoundCloudPlayer(private val context: Context) {
                                 }
                             }
                             if (ok) {
+                                onPlaybackStarted()
                                 startTicker()
                                 emitSnapshot(forceDaemon = true)
                                 loadArtworkForMediaSession(track, gen)
@@ -537,6 +538,7 @@ class SoundCloudPlayer(private val context: Context) {
                         }
                         applyVolumeLocked()
                         readyMp.start()
+                        onPlaybackStarted()
                         updateMediaSessionLocked()
                     }
                     startTicker()
@@ -743,6 +745,7 @@ class SoundCloudPlayer(private val context: Context) {
                     applyVolumeLocked()
                     try {
                         mp.start()
+                        onPlaybackStarted()
                         isPaused = false
                         isPlaying = true
                         savedPausedPosMs = 0L

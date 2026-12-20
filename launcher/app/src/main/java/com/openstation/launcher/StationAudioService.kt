@@ -398,9 +398,9 @@ class StationAudioService : Service() {
         super.onCreate()
         instance = this
         audioManager = getSystemService(AudioManager::class.java)
-        musicPlayer = YandexMusicPlayer(this)
-        radioPlayer = RadioPlayer(this) { act -> handleRadioTransport(act) }
-        soundCloudPlayer = SoundCloudPlayer(this)
+        musicPlayer = YandexMusicPlayer(this, ::localPlaybackStarted)
+        radioPlayer = RadioPlayer(this, ::localPlaybackStarted) { act -> handleRadioTransport(act) }
+        soundCloudPlayer = SoundCloudPlayer(this, ::localPlaybackStarted)
         musicPlayer.onActivationRequested = {
             radioPlayer.stopSilently()
             soundCloudPlayer.stopSilently()
@@ -1340,7 +1340,16 @@ class StationAudioService : Service() {
         }
     }
 
-    fun activeMusicSnapshot(): YmPlayerSnapshot = when {
+    private fun localPlaybackStarted() {
+        // Player callbacks can run under their own locks on different threads.
+        handler.post {
+            if (running && isAnyMusicPlayingFast()) airPlay.localPlaybackStarted()
+        }
+    }
+
+    fun launcherMusicSnapshot(): YmPlayerSnapshot = airPlay.selectedSnapshot ?: activeMusicSnapshot()
+
+    private fun activeMusicSnapshot(): YmPlayerSnapshot = when {
         radioPlayer.isActiveOwner() -> radioPlayer.getSnapshot()
         soundCloudPlayer.isActiveOwner() -> soundCloudPlayer.getSnapshot()
         else -> musicPlayer.getSnapshot()

@@ -40,12 +40,12 @@ target_link_options(shairport_sync PRIVATE "-Wl,--version-script=${CMAKE_CURRENT
 
 # AirPlay 2 is selected at run time, with classic mode on the same engine.
 set(AP2 "${SRC}/ap2/${ANDROID_ABI}")
-set(ap2_sources ap2_buffered_audio_processor.c ap2_event_receiver.c ptp-utilities.c
+set(ap2_sources remote/remote.c ap2_buffered_audio_processor.c ap2_event_receiver.c ptp-utilities.c
     utilities/buffered_read.c utilities/structured_buffer.c utilities/mod23.c
     utilities/generate_random_uuid.c utilities/generate_device_uuid.c
     pair_ap/pair.c pair_ap/pair_fruit.c pair_ap/pair_homekit.c pair_ap/pair-tlv.c)
 list(TRANSFORM ap2_sources PREPEND "${SYNC}/")
-target_sources(shairport_sync PRIVATE ${ap2_sources} ${AP2}/plists/get_info_response.c)
+target_sources(shairport_sync PRIVATE portal_media.c ${ap2_sources} ${AP2}/plists/get_info_response.c)
 target_compile_definitions(shairport_sync PRIVATE CONFIG_AIRPLAY_2 CONFIG_GCRYPT
     HAVE_LIBPLIST_GE_2_7_0 HAVE_LIBPLIST_GE_2_3_0)
 target_include_directories(shairport_sync PRIVATE ${AP2} ${AP2}/include)

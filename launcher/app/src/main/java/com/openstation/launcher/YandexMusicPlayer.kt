@@ -22,7 +22,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicLong
 
-class YandexMusicPlayer(private val context: Context) {
+class YandexMusicPlayer(private val context: Context, private val onPlaybackStarted: () -> Unit) {
 
     companion object {
         private const val TRANSIENT_RESUME_WINDOW_MS = 3 * 60_000L
@@ -744,6 +744,7 @@ class YandexMusicPlayer(private val context: Context) {
                     requestFocusLocked()
                     try {
                         mp.start()
+                        onPlaybackStarted()
                         isPlaying = true
                         isPaused = false
                         savedPausedPosMs = 0L
@@ -1173,6 +1174,7 @@ class YandexMusicPlayer(private val context: Context) {
                             }
                             applyPlayerVolumeLocked()
                             readyMp.start()
+                            onPlaybackStarted()
                             consecutivePlaybackErrors = 0
                             updateMediaSessionLocked()
                         }

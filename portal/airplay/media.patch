@@ -1,0 +1,162 @@
+--- a/android.c
++++ b/android.c
+@@ -26,7 +26,7 @@
+ 
+ static JavaVM *java_vm;
+ static jclass engine_class;
+-static jmethodID publish_method, unpublish_method, playback_method;
++static jmethodID publish_method, unpublish_method, playback_method, media_method;
+ static pthread_t log_thread;
+ static int log_forwarding;
+ 
+@@ -44,7 +44,8 @@
+       (*env)->GetStaticMethodID(env, engine, "mdnsPublish", "(Ljava/lang/String;[BI[[B)V");
+   unpublish_method = (*env)->GetStaticMethodID(env, engine, "mdnsUnpublish", "()V");
+   playback_method = (*env)->GetStaticMethodID(env, engine, "onPlaybackStarted", "()V");
+-  return publish_method && unpublish_method && playback_method ? JNI_VERSION_1_6 : JNI_ERR;
++  media_method = (*env)->GetStaticMethodID(env, engine, "onMediaEvent", "(II[B)V");
++  return publish_method && unpublish_method && playback_method && media_method ? JNI_VERSION_1_6 : JNI_ERR;
+ }
+ 
+ // App processes have stdout and stderr on /dev/null; Shairport logs to stderr.
+@@ -148,6 +149,21 @@
+   (*env)->DeleteLocalRef(env, byte_array);
+ }
+ 
++void portal_media_event(int session, int kind, const void *payload, size_t length) {
++  if (length > 2 * 1024 * 1024) return;
++  int attached;
++  JNIEnv *env = attach(&attached);
++  if (!env) return;
++  jbyteArray array = (*env)->NewByteArray(env, length);
++  if (array) {
++    if (length) (*env)->SetByteArrayRegion(env, array, 0, length, (const jbyte *)payload);
++    if (!(*env)->ExceptionCheck(env))
++      (*env)->CallStaticVoidMethod(env, engine_class, media_method, (jint)session, (jint)kind, array);
++    (*env)->DeleteLocalRef(env, array);
++  }
++  detach(env, attached);
++}
++
+ void portal_playback_started(void) {
+   int attached;
+   JNIEnv *env = attach(&attached);
+--- a/mdns/mdns_services.c
++++ b/mdns/mdns_services.c
+@@ -84,9 +84,7 @@
+     TRY(addf(r, "ft=0x%" PRIX64 ",0x%" PRIX64 "", features_lo, features_hi));
+     TRY(addf(r, "fv=%s", config.firmware_version));
+     TRY(addf(r, "sf=0x%" PRIX32 "", config.airplay_statusflags));
+-#ifdef CONFIG_METADATA
+-    TRY(mdns_record_add(r, config.get_coverart == 0 ? "md=0,2" : "md=0,1,2"));
+-#endif
++    TRY(mdns_record_add(r, "md=0,1,2"));
+     TRY(addf(r, "am=%s", config.model));
+     TRY(addf(r, "pk=%s", config.pk_string));
+     TRY(mdns_record_add(r, "tp=UDP"));
+@@ -103,9 +101,7 @@
+   TRY(mdns_record_add(r, "vs=105.1"));
+   TRY(mdns_record_add(r, "tp=TCP,UDP"));
+   TRY(mdns_record_add(r, "vn=65537"));
+-#ifdef CONFIG_METADATA
+-  TRY(mdns_record_add(r, config.get_coverart == 0 ? "md=0,2" : "md=0,1,2"));
+-#endif
++  TRY(mdns_record_add(r, "md=0,1,2"));
+   TRY(mdns_record_add(r, "ss=16"));
+   TRY(mdns_record_add(r, "sr=44100"));
+   TRY(mdns_record_add(r, "da=true"));
+--- a/shairport.c
++++ b/shairport.c
+@@ -2039,6 +2039,8 @@
+   }
+ #endif
+ 
++  // The Android bridge consumes MediaRemote updates without the desktop metadata hub.
++  config.airplay_features |= (uint64_t)1 << 50;
+   // now generate the fex field
+   uint8_t fexbytes[8];
+   uint64_t temp = config.airplay_features;
+--- a/player.c
++++ b/player.c
+@@ -92,6 +92,7 @@
+ #include "common.h"
+ #include "mdns/mdns.h"
+ #include "player.h"
++#include "portal_media.h"
+ #include "rtp.h"
+ #include "rtsp.h"
+ 
+@@ -5502,6 +5503,7 @@
+ 
+ int player_play(rtsp_conn_info *conn) {
+   debug(2, "Connection %d: player_play.", conn->connection_number);
++  portal_begin(conn);
+   export_session_identity(conn);
+   command_start(); // before startup, and before the prepare() method runs
+   // give the output device as much advance warning as possible to get ready
+--- a/rtsp.c
++++ b/rtsp.c
+@@ -79,6 +79,7 @@
+ #include "mdns/mdns_services.h"
+ #include "common.h"
+ #include "player.h"
++#include "portal_media.h"
+ #include "rtp.h"
+ #include "rtsp.h"
+ 
+@@ -1669,6 +1670,7 @@
+         // }
+       }
+       pthread_cleanup_pop(1); // unlock the conn->flush_mutex
++      portal_media_event(conn->connection_number, conn->ap2_play_enabled ? PORTAL_PLAY : PORTAL_PAUSE, NULL, 0);
+     }
+     pthread_cleanup_pop(1); // plist_free the messagePlist;
+   } else {
+@@ -2213,7 +2215,8 @@
+ }
+ 
+ void handle_command(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
+-  (void) req;
++  if (conn->airplay_type == ap_2 && rtsp_message_contains_plist(req))
++    portal_command(conn, req);
+   // first, check that this is an airplay 2 session
+   if (conn->airplay_type == ap_2) {
+ #ifdef CONFIG_MRP_RELAY
+@@ -2438,6 +2441,8 @@
+               conn->connection_number, conn->ap2_client_name,
+               get_category_string(conn->airplay_stream_category), req->path, req->contentlength);
+         player_stop(conn); // this nulls the player_thread and cancels the threads...
++        // A stream-only TEARDOWN leaves the AirPlay 2 event channel available for Play.
++        portal_media_event(conn->connection_number, PORTAL_PAUSE, NULL, 0);
+         activity_monitor_signify_activity(0); // inactive, and should be after command_stop()
+       }
+     } else {
+@@ -3554,6 +3559,18 @@
+   char *ct = msg_get_header(req, "Content-Type");
+ 
+   if (ct) {
++    if (!strncmp(ct, "application/x-dmap-tagged", 25) && req->contentlength > 0 &&
++        req->contentlength <= 65536) {
++      portal_media_event(conn->connection_number, PORTAL_DMAP, req->content, req->contentlength);
++      resp->respcode = 200;
++      return;
++    }
++    if (!strncmp(ct, "image/", 6)) {
++      if (req->contentlength >= 0)
++        portal_media_event(conn->connection_number, PORTAL_ART, req->content, req->contentlength);
++      resp->respcode = 200;
++      return;
++    }
+     // debug(2, "SET_PARAMETER Content-Type:\"%s\".", ct);
+ 
+ #ifdef CONFIG_METADATA
+@@ -4243,6 +4260,9 @@
+       activity_monitor_signify_activity(0); // inactive, and should be after command_stop()
+     }
+ 
++    // Also end paused routes, which no longer have a player thread.
++    portal_media_event(conn->connection_number, PORTAL_END, NULL, 0);
++
+     if (conn->fd > 0) {
+       debug(
+           2,

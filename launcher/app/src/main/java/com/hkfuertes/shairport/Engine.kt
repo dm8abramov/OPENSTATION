@@ -16,9 +16,19 @@ internal object Engine {
     @JvmStatic external fun run(arguments: Array<String>): Int
     @JvmStatic external fun stop()
 
+    @JvmStatic external fun transport(session: Int, command: Int): Boolean
+    @Volatile var media: ((Int, Int, ByteArray) -> Unit)? = null
+    @JvmStatic fun onMediaEvent(session: Int, kind: Int, data: ByteArray) {
+        media?.invoke(session, kind, data)
+    }
+
     const val READY = 1
     const val FAILURE = 2
     const val PLAYBACK = 3
+    const val MEDIA = 4
+    const val ENDED = 5
+    const val TRANSPORT = 6
+    const val REJECTED = 7
     lateinit var nsd: NsdManager
     lateinit var listener: Messenger
     @Volatile var airPlay2 = false

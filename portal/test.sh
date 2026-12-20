@@ -26,7 +26,8 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
     engine = apk.read(prefix + "libshairport_sync.so")
     assert engine[:5] == b'\x7fELF\x01' and engine[18:20] == b'\x28\x00'
     for entry in (b"Java_com_hkfuertes_shairport_Engine_run", b"Java_com_hkfuertes_shairport_Engine_stop",
-                  b"onPlaybackStarted", b"mdnsPublish", b"mdnsUnpublish", b"AAudioStream_write"):
+                  b"onPlaybackStarted", b"onMediaEvent", b"Java_com_hkfuertes_shairport_Engine_transport",
+                  b"sendMediaRemoteCommand", b"updateMRNowPlayingInfo", b"mdnsPublish", b"mdnsUnpublish", b"AAudioStream_write"):
         assert entry in engine, entry
     for entry in (b"nqptp", b"_airplay._tcp", b"timingProtocol", b"airplay2", b"_raop._tcp"):
         assert entry in engine, entry

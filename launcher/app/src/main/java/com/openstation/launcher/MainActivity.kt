@@ -108,6 +108,15 @@ class MainActivity : Activity() {
             }
         }
 
+        fun refreshPlayer() {
+            val act = activeInstance?.get() ?: return
+            act.handler.post {
+                if (act.isFinishing || act.isDestroyed) return@post
+                act.refreshMusicSnapshotFromService()
+                act.portalClock.check()
+            }
+        }
+
         fun refreshAppsFromService() {
             val act = activeInstance?.get() ?: return
             act.runOnUiThread {
@@ -435,11 +444,8 @@ class MainActivity : Activity() {
 
     private val musicStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            val raw = intent?.getStringExtra(YandexMusicPlayer.EXTRA_SNAPSHOT_JSON) ?: return
-            try {
-                val snap = YmPlayerSnapshot.fromJson(JSONObject(raw))
-                renderMusicSnapshot(snap)
-            } catch (_: Throwable) {}
+            // The outgoing player may still broadcast a late pause or progress event.
+            refreshMusicSnapshotFromService()
         }
     }
 
@@ -517,8 +523,10 @@ class MainActivity : Activity() {
 
         buildUi()
         portalClock = PortalClock(this, rootFrame, {
-            currentPage == 0 && !appsDrawerOpen && !homeCustomOpen && !appContextOpen && !appInfoOpen &&
-                !latestMusicSnap.playing && !screensaverOverlay.isOpen &&
+            // Pausing from the sender should clear the song without waking the screen.
+            val musicPage = currentPage == 1 && (latestMusicSnap.playing || portalClock.visible)
+            (currentPage == 0 || musicPage) && !appsDrawerOpen && !homeCustomOpen &&
+                !appContextOpen && !appInfoOpen && !screensaverOverlay.isOpen &&
                 LiveOrbState.assistantState == "idle" && assistantState == "idle" &&
                 (!::weatherOverlay.isInitialized || weatherOverlay.visibility != View.VISIBLE)
         }) { open ->
@@ -3974,7 +3982,7 @@ class MainActivity : Activity() {
                             lastTelemetryText = telKey
                             SpriteIcons.setBadge(tvStationTelemetry, R.drawable.ic_sp_dot_ok, telStr, 10, 5)
                         }
-                        val svcSnap = StationAudioService.instance?.activeMusicSnapshot()
+                        val svcSnap = StationAudioService.instance?.launcherMusicSnapshot()
                         if (svcSnap != null) {
                             if (svcSnap.seq != latestMusicSnap.seq ||
                                 svcSnap.playing != latestMusicSnap.playing ||
@@ -4127,10 +4135,10 @@ class MainActivity : Activity() {
     private fun refreshMusicSnapshotFromService() {
         val svc = StationAudioService.instance
         if (svc != null) {
-            renderMusicSnapshot(svc.activeMusicSnapshot())
+            renderMusicSnapshot(svc.launcherMusicSnapshot())
         } else {
             handler.postDelayed({
-                StationAudioService.instance?.let { renderMusicSnapshot(it.activeMusicSnapshot()) }
+                StationAudioService.instance?.let { renderMusicSnapshot(it.launcherMusicSnapshot()) }
             }, 350L)
         }
     }
@@ -4216,6 +4224,7 @@ class MainActivity : Activity() {
 
     private fun renderMusicSnapshot(snap: YmPlayerSnapshot, forceViews: Boolean = false) {
         latestMusicSnap = snap
+        portalClock.updateMusic(snap)
         updateMusicArtwork(snap.currentTrack)
         if (::screensaverOverlay.isInitialized && screensaverOverlay.isOpen) {
             screensaverOverlay.updateMusic(snap, (ivHomeCover.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap)
@@ -4373,6 +4382,10 @@ class MainActivity : Activity() {
 
     private fun sendMusicAction(action: String) {
         val svc = StationAudioService.instance
+        if (latestMusicSnap.sourceType == AirPlayMetadata.SOURCE && AirPlayMetadata.command(action) != null) {
+            svc?.airPlay?.transport(action)
+            return
+        }
         if (svc != null) {
             svc.dispatchMusicAction(action)
             return
